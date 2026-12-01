@@ -2,7 +2,8 @@
 """Réaction automatique à un mot posté dans un groupe : une réponse numérotée, une seule fois par personne.
 Tout est réglé dans DATA/prive/mot_secret.json (hors du dépôt), relu à chaque message : sans ce fichier, ou avec
 « actif » à false, rien ne se passe. Champs : actif, groupe (nom ou identifiant), mot, signature, textes
-({"1": …}), defaut ([…]), dernier, total (null : membres du groupe), compter_moi, noms ({numéro: prénom}), delai.
+({"1": …}), defaut ([…]), dernier, total (null : membres du groupe), compter_moi, noms ({numéro: prénom}), delai,
+debut (« AAAA-MM-JJ », heure de Paris : rien avant ce jour ; absent : tout de suite).
 Les lecteurs déjà comptés sont gardés par groupe dans <dossier de données>/../mot_secret/ (effacer pour repartir)."""
 import json
 import os
@@ -14,6 +15,7 @@ import threading
 import time
 import unicodedata
 import urllib.parse
+from datetime import datetime
 from pathlib import Path
 
 import jeu
@@ -26,6 +28,17 @@ AGE_MAX = 900  # un message plus vieux (historique rejoué à la reconnexion) es
 def config():
     c = jeu.rd(jeu.DATA / "prive" / "mot_secret.json", None)
     return c if isinstance(c, dict) and c.get("mot") else None
+
+
+def ouvert(c, ts):
+    """Vrai si un message envoyé à cet instant compte (champ « debut »)."""
+    debut = str(c.get("debut") or "")
+    return not debut or datetime.fromtimestamp(ts, jeu.TZ).strftime("%Y-%m-%d") >= debut
+
+
+def signe(c, body):
+    """Le texte est l'une de nos réponses (elles finissent par « — signature »)."""
+    return bool(c.get("signature")) and f"— {c['signature']}" in (body or "")
 
 
 def simple(s):
@@ -42,7 +55,7 @@ def est_message(body):
     c = config()
     if not c:
         return False
-    if c.get("signature") and c["signature"] in (body or ""):
+    if signe(c, body):
         return True
     return re.sub(r"[^a-z0-9]+", "", simple(body)) in (simple(c["mot"]), simple(c["mot"]) + "s")
 
@@ -106,7 +119,7 @@ def traite(c, msg, envoyer):
     gid = msg["groupe"]
     if msg["fromMe"] and not c.get("compter_moi"):
         return None
-    if c.get("signature") and c["signature"] in msg["body"]:  # nos propres réponses
+    if signe(c, msg["body"]) or not ouvert(c, msg["ts"]):  # nos propres réponses, ou trop tôt
         return None
     if not msg["ids"] or not contient(msg["body"], c["mot"]) or time.time() - msg["ts"] > AGE_MAX:
         return None
