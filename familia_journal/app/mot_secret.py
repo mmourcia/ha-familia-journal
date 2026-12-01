@@ -3,7 +3,7 @@
 Tout est réglé dans DATA/prive/mot_secret.json (hors du dépôt), relu à chaque message : sans ce fichier, ou avec
 « actif » à false, rien ne se passe. Champs : actif, groupe (nom ou identifiant), mot, signature, textes
 ({"1": …}), defaut ([…]), dernier, total (null : membres du groupe), compter_moi, noms ({numéro: prénom}), delai,
-debut (« AAAA-MM-JJ », heure de Paris : rien avant ce jour ; absent : tout de suite).
+debut (« AAAA-MM-JJ » ou « AAAA-MM-JJ HH:MM », heure de Paris : rien avant ; absent : tout de suite).
 Les lecteurs déjà comptés sont gardés par groupe dans <dossier de données>/../mot_secret/ (effacer pour repartir)."""
 import json
 import os
@@ -33,7 +33,7 @@ def config():
 def ouvert(c, ts):
     """Vrai si un message envoyé à cet instant compte (champ « debut »)."""
     debut = str(c.get("debut") or "")
-    return not debut or datetime.fromtimestamp(ts, jeu.TZ).strftime("%Y-%m-%d") >= debut
+    return not debut or datetime.fromtimestamp(ts, jeu.TZ).strftime("%Y-%m-%d %H:%M") >= debut
 
 
 def signe(c, body):
