@@ -388,7 +388,7 @@ class Site:
         src = self.prive
         for a in self.archives:
             if (src / a["image"]).exists():
-                shutil.copy(src / a["image"], d / a["image"])
+                shutil.copyfile(src / a["image"], d / a["image"])  # sans les droits de la source : nginx doit pouvoir lire
         cartes = "".join(
             f'<a class="jeu-lien" style="display:block;margin-bottom:12px" href="{e(a["slug"])}.html">📰 {e(a["title"])}</a>' for a in self.archives)
         cartes += "" if not (self.prive / "guide_nuls.json").exists() else ('<a class="jeu-lien" style="display:block;margin-bottom:12px" href="../bonne-annee.html">🎉 Le guide de la fin d\'année pour les Nuls : messages de bonne année et d\'anniversaire à copier (page 46 du journal papier)</a>')

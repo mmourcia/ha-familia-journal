@@ -41,6 +41,11 @@ try:
 except Exception:  # sans le module du jeu, rien n'est filtré
     def est_message_jeu(body):
         return False
+try:
+    from mot_secret import est_message as est_mot_secret
+except Exception:
+    def est_mot_secret(body):
+        return False
 
 
 def http(url, timeout=90):
@@ -293,7 +298,7 @@ def main():
             skipped.append(sid)
             continue
         body = (m.get("body") or "").strip()
-        if body and est_message_jeu(body):  # « Start … » / « jeu: … » : jamais dans le journal, juste ou faux
+        if body and (est_message_jeu(body) or est_mot_secret(body)):  # « Start … » / « jeu: … » : jamais dans le journal, juste ou faux
             skipped.append(sid)
             continue
         md = m.get("media") if isinstance(m.get("media"), dict) else {}

@@ -11,6 +11,10 @@ try:
     import jeu
 except Exception:  # le jeu est facultatif
     jeu = None
+try:
+    import mot_secret
+except Exception:  # facultatif aussi
+    mot_secret = None
 
 OUT = sys.argv[1]
 PORT = int(sys.argv[2]) if len(sys.argv) > 2 else 8099
@@ -41,6 +45,8 @@ class H(http.server.BaseHTTPRequestHandler):
             p = d.get("payload") or {}
             if jeu:
                 jeu.sur_evenement(d)
+            if mot_secret:
+                mot_secret.sur_evenement(d)
             r = p.get("reaction") or {}
             if d.get("event") == "message.reaction" and r.get("messageId") and (not GROUP or p.get("from") == GROUP):
                 line = {"ts": p.get("timestamp") or int(d.get("timestamp", 0)) // 1000, "mid": r["messageId"],
