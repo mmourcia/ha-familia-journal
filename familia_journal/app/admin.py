@@ -23,6 +23,7 @@ try:
     import jeu as jeumod  # jeu de piste (facultatif)
 except Exception:
     jeumod = None
+import rubriques
 
 TZ = ZoneInfo("Europe/Paris")
 DATA = Path(os.environ.get("DATA_DIR", "data/real"))
@@ -104,18 +105,25 @@ def contenu():
     ov = overrides()
     hidden_i, hidden_a = set(ov["retires"]["items"]), set(ov["retires"]["articles"])
     une_on, une_off = set(ov["une"]["on"]), set(ov["une"]["off"])
+    off_ok = set((ov.get("off") or {}).get("ok", []))
     enrich = rd(DATA / "enrich.json", {})
     held = set((enrich.get("hold") or {}).keys())
-    items = []
-    for it in sorted(rd(DATA / "items.json", []), key=lambda x: x["ts"], reverse=True)[:80]:
+    items, off = [], []
+    tous = sorted(rd(DATA / "items.json", []), key=lambda x: x["ts"], reverse=True)
+    for k, it in enumerate(tous):
+        if it.get("cmd") == "off" and it["id"] not in off_ok and it["id"] not in hidden_i:
+            off.append({"id": it["id"], "when": it.get("when", ""), "text": it.get("text") or "", "prive": bool(it.get("prive"))})
+        if k >= 120:
+            continue
         une = (bool(it.get("une")) or it["id"] in une_on) and it["id"] not in une_off
         items.append({
             "id": it["id"], "when": it.get("when", ""), "author": it.get("author", ""), "kind": it["kind"],
+            "cmd": it.get("cmd", ""), "billet": it["id"] in enrich.get("billets", {}),
             "text": (it.get("text") or "")[:160], "thumb": it.get("poster") or (it.get("media") if it["kind"] == "photo" else ""),
             "retire": it["id"] in hidden_i, "une": une, "mis_de_cote": it["id"] in held,
         })
-    arts = [{"id": a["id"], "title": a.get("title", ""), "date": fmt(a.get("date")), "retire": a["id"] in hidden_a}
-            for a in sorted(enrich.get("articles", []), key=lambda a: a.get("date", 0), reverse=True)]
+    arts = [{"id": f"une-{j}", "title": u.get("titre", "") + " " + u.get("accroche", ""), "date": j,
+             "retire": f"une-{j}" in hidden_a} for j, u in sorted(enrich.get("unes", {}).items(), reverse=True)]
     retouches = rd(DATA / "retouches.json", [])
     for a in arts:
         a["retouches"] = [r["consigne"] for r in retouches if r.get("article_id") == a["id"]]
@@ -125,7 +133,8 @@ def contenu():
         sub = rd(f, {})
         attente.append({"id": f.stem, "texte": (sub.get("texte") or "")[:120], "consigne": (sub.get("consigne") or "")[:160],
                         "photo": len(sub.get("fichiers") or []), "article": bool(sub.get("article"))})
-    return {"items": items, "articles": arts, "attente": attente}
+    return {"items": items, "articles": arts, "attente": attente, "off": off,
+            "collector": bool(enrich.get("collector"))}
 
 
 def rebuild():
@@ -184,6 +193,23 @@ def act(path, body):
         wr(DATA / "overrides.json", ov)
         rebuild()
         return {"ok": True}
+    if path == "api/off":
+        ident = str(body.get("id", ""))
+        if not re.match(r"^[\w.-]{1,80}$", ident):
+            return {"ok": False, "erreur": "identifiant invalide"}
+        ov = overrides()
+        ok = bool(body.get("ok"))
+        set_membership(ov.setdefault("off", {}).setdefault("ok", []), ident, ok)
+        set_membership(ov["retires"]["items"], ident, not ok)
+        wr(DATA / "overrides.json", ov)
+        if ok:
+            (BASE / "RUN_NOW").write_text("1")  # la rédaction l'écrit tout de suite
+        rebuild()
+        return {"ok": True}
+    if path == "api/collector":
+        (DATA / "collector.demande").write_text("1")
+        (BASE / "RUN_NOW").write_text("1")
+        return {"ok": True}
     if path == "api/televerser":
         sid, k = str(body.get("sid", "")), str(body.get("n", ""))
         if not re.match(r"^\w{4,40}$", sid) or not re.match(r"^\d{1,3}$", k):
@@ -210,7 +236,8 @@ def act(path, body):
             return {"ok": False, "erreur": "Il faut au moins un texte ou un fichier."}
         wr(sd / f"{sid}.json", {"id": sid, "ts": int(time.time()), "texte": texte, "consigne": consigne,
                                 "auteur": str(body.get("auteur", "")).strip()[:40], "article": bool(body.get("article")),
-                                "une": bool(body.get("une")), "fichiers": fichiers})
+                                "une": bool(body.get("une")), "fichiers": fichiers,
+                                "cmd": body.get("cmd") if body.get("cmd") in rubriques.CMDS else ""})
         return {"ok": True}
     if path == "api/reinitialiser":
         if body.get("confirmation") != "REINITIALISER":
@@ -224,7 +251,8 @@ def act(path, body):
         deplaces = []
         # Rien n'est supprimé : tout part dans archives/. Restent : rubriques, portraits de famille, réglages du panneau.
         for nom in ("items.json", "items.bak", "state.json", "reactions.jsonl", "enrich.json", "enrich.prev.json",
-                    "build-report.json", "overrides.json", "retouches.json", "edition.json", "media", "soumissions"):
+                    "build-report.json", "overrides.json", "retouches.json", "edition.json", "off.jsonl", "collector.demande",
+                    "media", "soumissions"):
             src = DATA / nom
             if src.exists():
                 shutil.move(str(src), str(dest / nom))

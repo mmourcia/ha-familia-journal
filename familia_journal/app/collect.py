@@ -27,6 +27,9 @@ from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+sys.path.insert(0, str(Path(__file__).parent))
+import rubriques
+
 WAHA_URL = os.environ.get("WAHA_URL", "http://f245669a-waha:3000").rstrip("/")
 KEY = os.environ["WAHA_KEY"]
 SESSION = os.environ.get("WAHA_SESSION", "default")
@@ -208,6 +211,10 @@ def ingere_soumissions(items):
                             item["consigne"] = str(sub["consigne"]).strip()[:1000]
                         if sub.get("une"):
                             item["une"], item["une_par"] = True, OWNER
+                    if k == 0 and sub.get("cmd") in rubriques.CMDS:
+                        item["cmd"] = sub["cmd"]
+                        if item["cmd"] == "off":
+                            item["author"] = ""
                     nouveaux.append(item)
                 items.extend(nouveaux)
                 n += len(nouveaux)
@@ -218,6 +225,50 @@ def ingere_soumissions(items):
             print(f"soumission {f.name} ignorée : {exc!r}", file=sys.stderr)
             f.replace(d / "faits" / (f.name + ".erreur"))
     return n
+
+
+def ingere_off(items, connus):
+    """Les « #off » envoyés en message privé (off.jsonl, écrit par le récepteur) : jamais d'auteur."""
+    n = 0
+    try:
+        lignes = (DATA / "off.jsonl").read_text(encoding="utf-8").splitlines()
+    except FileNotFoundError:
+        return 0
+    for ligne in lignes:
+        try:
+            r = json.loads(ligne)
+            oid, texte = "o" + str(r["id"]), rubriques.commande(str(r["text"]))[1].strip()
+        except (ValueError, KeyError):
+            continue
+        if oid not in connus and texte:
+            items.append({"id": oid, "ts": int(r["ts"]), "author": "", "kind": "text", "text": texte[:2000], "cmd": "off", "prive": True})
+            connus.add(oid)
+            n += 1
+    return n
+
+
+def applique_commande(item, reponse_a, items):
+    """Repère la commande d'un élément. Seule, elle vise le message auquel on répond, sinon le message précédent du même
+    auteur (10 minutes). Renvoie False si l'élément ne doit pas être gardé."""
+    cmd, propre = rubriques.commande(item.get("text", ""))
+    if not cmd:
+        return True
+    item["text"] = propre
+    if item["kind"] == "text" and not propre:
+        if reponse_a:
+            item["text"] = reponse_a
+        else:
+            prev = next((p for p in reversed(items) if p["author"] == item["author"] and not p.get("cmd")
+                         and 0 <= item["ts"] - p["ts"] <= 600), None)
+            if prev is not None:
+                prev["cmd"] = cmd
+                if cmd == "off":
+                    prev["author"] = ""
+            return False
+    item["cmd"] = cmd
+    if cmd == "off":
+        item["author"] = ""  # le site ne doit jamais savoir qui parle
+    return True
 
 
 def applique_reactions(items):
@@ -255,6 +306,7 @@ def main():
     items = json.loads(items_path.read_text(encoding="utf-8")) if items_path.exists() else []
     state = json.loads(state_path.read_text(encoding="utf-8")) if state_path.exists() else {}
     manuels = ingere_soumissions(items)
+    manuels += ingere_off(items, {i["id"] for i in items})
     known = {i["id"] for i in items} | set(state.get("skipped", []))
     cutoff = int(datetime.fromisoformat(SINCE).replace(tzinfo=TZ).timestamp()) if SINCE else 0
     cutoff = max(cutoff, state.get("last_ts", 0) - 6 * 3600)
@@ -341,6 +393,10 @@ def main():
                 continue
             if autorise:
                 item["une"] = True
+        reponse_a = str((m.get("replyTo") or {}).get("body") or "").strip() if isinstance(m.get("replyTo"), dict) else ""
+        if not applique_commande(item, rubriques.commande(reponse_a)[1], items):
+            skipped.append(sid)
+            continue
         items.append(item)
         added.append(item["kind"])
         new += 1

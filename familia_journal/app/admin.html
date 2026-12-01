@@ -76,11 +76,14 @@ details summary{cursor:pointer;color:var(--mut)}
 </section>
 
 <section id="contenu" hidden>
- <div class="card"><h2>Articles</h2><div id="arts"></div></div>
- <div class="card"><h2>Messages, photos et vidéos (80 derniers)</h2><p class="mut">« Retirer » masque l'élément du site sans le supprimer. « Une » le met en avant comme le ferait un 📰. Le site est reconstruit tout de suite.</p><div id="its"></div></div>
+ <div class="card"><h2>« Off » à valider</h2><p class="mut">Rien n'est visible ni envoyé à la rédaction avant ta validation. Le site n'affiche jamais l'auteur.</p><div id="off"></div></div>
+ <div class="card"><h2>Les unes</h2><div id="arts"></div></div>
+ <div class="card"><div class="row"><h2 style="margin:0">Édition collector</h2><button class="s" id="coll">Générer maintenant</button><span id="coll_msg" class="mut"></span></div></div>
+ <div class="card"><h2>Messages, photos et vidéos (120 derniers)</h2><p class="mut">« Retirer » masque l'élément (et son billet) sans le supprimer. « Une » le signale à la rédaction, comme un 📰. Le site est reconstruit tout de suite.</p><div id="its"></div></div>
 </section>
 <section id="ajout" hidden>
  <div class="card"><h2>Ajouter une publication</h2>
+  <p><label class="mut">Rubrique du journal</label><br><select id="a_cmd"><option value="">Aucune (photo pour la galerie, ou contexte pour la une)</option><option value="flash">Flash</option><option value="exploit">Exploit</option><option value="citation">Citation</option><option value="off">Off (anonyme, à valider)</option><option value="plainte">Courrier des lecteurs</option><option value="programme">Programme (matinale)</option></select></p>
   <p class="mut">Claude la retravaille à la prochaine édition (ou tout de suite si tu lances une édition). Il n'ajoute aucun fait que tu n'as pas donné.</p>
   <p><label class="mut">Contenu (texte, ou légende de la photo)</label><br><textarea id="a_texte" rows="5"></textarea></p>
   <p><label class="mut">Photos ou vidéos (facultatif, plusieurs possibles)</label><br><input type="file" id="a_photo" accept="image/*,video/*" multiple><div id="a_files" class="mut"></div></p>
@@ -140,7 +143,7 @@ async function loadEtat(){
   r.className='pill '+(s.running||s.queued?'warn':s.result==='ok'?'ok':/aucune/.test(s.result)?'mut':'bad');
   $('#when').textContent=s.started?('Lancée le '+s.started+(s.ended&&!s.running?' · terminée à '+s.ended.slice(-5):'')):'';
   const k=s.report||{};
-  $('#rapport').innerHTML=k.items===undefined?'':`<b>${k.visibles}</b> éléments en ligne sur ${k.items} · <b>${k.articles}</b> articles`+
+  $('#rapport').innerHTML=k.items===undefined?'':`<b>${k.visibles}</b> éléments en ligne sur ${k.items} · <b>${k.articles}</b> unes`+
     (k.mis_de_cote?` · <span class="warn">${k.mis_de_cote} mis de côté</span>`:'')+(k.en_attente_de_revue?` · ${k.en_attente_de_revue} en attente`:'')+(k.retires?` · ${k.retires} retirés`:'');
   $('#run').disabled=s.running||s.queued;
   $('#log').textContent=s.log||'(vide)';$('#clog').textContent=s.claude_log||'(vide)';
@@ -163,14 +166,18 @@ async function loadContenu(){
    ${a.retouches.length?`<div class="mut" style="width:100%">Retouche en attente : ${esc(a.retouches.join(' / '))} <button class="s" data-annule="retouche" data-id="${esc(a.id)}">Annuler</button></div>`:''}
    <div class="rt" id="rt-${esc(a.id)}" hidden style="width:100%"><input type="text" placeholder="Ce qu'il faut changer (ex. plus court, ajoute que…)"> <button class="s" data-send="${esc(a.id)}">Envoyer</button></div></div>`).join('')||'<p class="mut">Aucun article.</p>';
   $('#attente').innerHTML=(c.attente||[]).map(x=>`<div class="it"><div class="t">${x.photo?'📷×'+x.photo+' ':''}${esc(x.texte)||'<span class="mut">(photo seule)</span>'}${x.consigne?`<br><span class="mut">Consigne : ${esc(x.consigne)}</span>`:''}${x.article?' <span class="pill">article à part</span>':''}</div><button class="s bad" data-annule="soumission" data-id="${esc(x.id)}">Annuler</button></div>`).join('')+c.articles.filter(a=>a.retouches.length).map(a=>`<div class="it"><div class="t">Retouche de « ${esc(a.title)} » : ${esc(a.retouches.join(' / '))}</div><button class="s bad" data-annule="retouche" data-id="${esc(a.id)}">Annuler</button></div>`).join('')||'<p class="mut">Rien en attente.</p>';
+  $('#off').innerHTML=c.off.map(o=>`<div class="it"><div class="t"><span class="mut">${esc(o.when)}${o.prive?' · message privé':' · groupe'}</span><br>${esc(o.text)}</div><div class="row" style="flex:none"><button class="s" data-off="1" data-id="${esc(o.id)}">Publier</button><button class="s bad" data-off="0" data-id="${esc(o.id)}">Refuser</button></div></div>`).join('')||'<p class="mut">Aucun off en attente.</p>';
+  $('#coll_msg').textContent=c.collector?'Déjà générée (le bouton la refait).':'Prévue le 26 décembre au soir.';
   $('#its').innerHTML=c.items.map(i=>`<div class="it ${i.retire?'off':''}">${i.thumb?`<img src="media/${esc(i.thumb.replace(/^media\//,''))}" alt="">`:''}
-   <div class="t"><span class="mut">${esc(i.author)} · ${esc(i.when)} · ${esc(i.kind)}${i.une?' · <b>à la une</b>':''}${i.mis_de_cote?' · mis de côté par Claude':''}${i.retire?' · retiré':''}</span><br>${esc(i.text)||'<span class="mut">(sans texte)</span>'}</div>
+   <div class="t"><span class="mut">${esc(i.author)} · ${esc(i.when)} · ${esc(i.kind)}${i.cmd?' · <b>#'+esc(i.cmd)+'</b>':''}${i.billet?` <button class="s" data-retouche="${esc(i.id)}">Retoucher</button>`:''}${i.une?' · <b>à la une</b>':''}${i.mis_de_cote?' · mis de côté par Claude':''}${i.retire?' · retiré':''}</span><br>${esc(i.text)||'<span class="mut">(sans texte)</span>'}${i.billet?`<div id="rt-${esc(i.id)}" hidden><input type="text" placeholder="Ce qu'il faut changer"> <button class="s" data-send="${esc(i.id)}">Envoyer</button></div>`:''}</div>
    <div class="row" style="flex:none"><button class="s" data-t="items" data-id="${esc(i.id)}" data-on="${i.une?0:1}" data-a="une">${i.une?'Pas à la une':'Une'}</button>
    <button class="s ${i.retire?'':'bad'}" data-t="items" data-id="${esc(i.id)}" data-on="${i.retire?0:1}" data-a="retirer">${i.retire?'Remettre':'Retirer'}</button></div></div>`).join('')||'<p class="mut">Rien pour le moment.</p>';
 }
 document.addEventListener('click',async e=>{const b=e.target.closest('button[data-a]');if(!b)return;b.disabled=true;
   await api(b.dataset.a,{type:b.dataset.t,id:b.dataset.id,on:b.dataset.on==='1'});loadContenu()});
-$('#arts').addEventListener('click',async e=>{
+document.addEventListener('click',async e=>{const b=e.target.closest('button[data-off]');if(!b)return;b.disabled=true;await api('off',{id:b.dataset.id,ok:b.dataset.off==='1'});loadContenu()});
+$('#coll').onclick=async()=>{await api('collector',{});$('#coll_msg').textContent='Demandée : elle sera prête après la prochaine édition (quelques minutes).'};
+$('#contenu').addEventListener('click',async e=>{
   const r=e.target.closest('[data-retouche]');if(r){const d=document.getElementById('rt-'+r.dataset.retouche);d.hidden=!d.hidden;return}
   const s=e.target.closest('[data-send]');if(s){const d=document.getElementById('rt-'+s.dataset.send);const v=d.querySelector('input').value;
    const res=await api('retoucher',{id:s.dataset.send,consigne:v});if(res.ok)loadContenu();else alert(res.erreur)}});
@@ -186,7 +193,7 @@ $('#a_go').onclick=async()=>{
       $('#a_msg').textContent='Envoi du fichier '+(k+1)+' sur '+files.length+'…';
       const r=await api('televerser',{sid,n:k,type:files[k].type.startsWith('video')?'video':'image',b64:await lire(files[k])});
       if(!r.ok){$('#a_msg').textContent=r.erreur;return}}
-    const r=await api('ajouter',{sid,texte:$('#a_texte').value,consigne:$('#a_consigne').value,auteur:$('#a_auteur').value,article:$('#a_article').checked,une:$('#a_une').checked});
+    const r=await api('ajouter',{sid,texte:$('#a_texte').value,consigne:$('#a_consigne').value,auteur:$('#a_auteur').value,article:$('#a_article').checked,une:$('#a_une').checked,cmd:$('#a_cmd').value});
     $('#a_msg').textContent=r.ok?'Ajoutée : elle sera traitée à la prochaine édition.':r.erreur;
     if(r.ok){['a_texte','a_consigne','a_auteur','a_photo'].forEach(i=>$('#'+i).value='');$('#a_files').textContent='';$('#a_article').checked=$('#a_une').checked=false;loadContenu()}
   }catch(e){$('#a_msg').textContent='Échec de l\'envoi : '+e}finally{$('#a_go').disabled=false}};

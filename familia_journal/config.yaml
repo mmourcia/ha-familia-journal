@@ -1,5 +1,5 @@
 name: "La tribu : journal de famille"
-version: "0.17.0"
+version: "1.0.0"
 slug: familia_journal
 description: "Collecte un groupe WhatsApp via WAHA, classe et rédige avec Claude, publie un site privé."
 url: "https://github.com/mmourcia/ha-familia-journal"
@@ -33,7 +33,7 @@ options:
   jeu_code_malle: ""
   owner_name: "Prénom"
   since: ""
-  times: "13:00,21:00"
+  times: "08:00,13:00,21:00"
   article_seuil: 3
   une_scope: "owner"
   run_on_start: true

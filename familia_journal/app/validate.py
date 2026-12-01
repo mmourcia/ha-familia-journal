@@ -84,6 +84,17 @@ for a in enr.get("articles", []):
 if enr.get("featured") and enr["featured"] not in seen:
     errors.append(f"featured : article inconnu {enr['featured']}")
 
+for k, v in enr.get("billets", {}).items():
+    if k not in ids:
+        errors.append(f"billets : id inconnu {k}")
+    if not isinstance(v, dict):
+        errors.append(f"billets[{k}] doit être un objet")
+for j, u in enr.get("unes", {}).items():
+    if not isinstance(u, dict) or not u.get("titre") or not isinstance(u.get("paragraphes"), list):
+        errors.append(f"unes[{j}] : titre ou paragraphes manquants")
+if not isinstance(enr.get("collector", {}), dict):
+    errors.append("collector doit être un objet")
+
 if errors:
     print("\n".join(errors))
     sys.exit(1)

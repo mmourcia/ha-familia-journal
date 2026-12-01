@@ -1,29 +1,33 @@
 #!/usr/bin/env python3
-"""Génère le site « La Familia » à partir de données JSON.
+"""Génère le quotidien en ligne « L'Écho de la Tribu » à partir de données JSON.
 
 Usage : python3 build.py --data data/demo --out out
 
 Dossier de données :
-  categories.json  site + liste des catégories (modifiable à la main)
-  items.json       tout ce que HA a collecté (messages, photos, vidéos)
-  enrich.json      ce que Claude ajoute : classement, articles, légendes, éléments mis de côté
-  media/           photos et vidéos référencées par items.json
+  categories.json  site + rubriques de la galerie (modifiable à la main)
+  items.json       tout ce qui a été collecté (messages, photos, vidéos), avec la commande (#flash…) s'il y en a une
+  enrich.json      ce que Claude ajoute : classement, légendes, billets, unes, collector, éléments mis de côté
+  media/           photos et vidéos (les vignettes sont fabriquées dans media/mini/)
+  prive/           données familiales (planning.json : {"AAAA-MM-JJ": [{"heure": "", "texte": ""}]}, archives, guide…)
 
-Principe : items.json suffit pour produire un site complet. Si enrich.json est vide ou absent,
-tout apparaît dans « En vrac », rien n'est perdu.
+Principe : items.json suffit pour produire un site complet (les messages à commande s'affichent tels quels).
+Les messages sans commande ne sont jamais publiés. AUJOURDHUI=AAAA-MM-JJ force la date (essais).
 """
 import argparse
 import hashlib
 import html
 import json
+import os
+import re
 import shutil
+import subprocess
 import sys
 from datetime import datetime
 from pathlib import Path
-from zoneinfo import ZoneInfo
 
-TZ = ZoneInfo("Europe/Paris")
 sys.path.insert(0, str(Path(__file__).parent))
+import rubriques
+from rubriques import TZ
 try:
     import jeu as jeumod  # jeu de piste (facultatif)
 except Exception:
@@ -31,57 +35,45 @@ except Exception:
 JOURS = ["lun.", "mar.", "mer.", "jeu.", "ven.", "sam.", "dim."]
 JOURS_L = ["lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche"]
 MOIS = ["janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre", "novembre", "décembre"]
-MOIS_C = ["janv.", "févr.", "mars", "avr.", "mai", "juin", "juil.", "août", "sept.", "oct.", "nov.", "déc."]
+POLICES = ("https://fonts.googleapis.com/css2?family=Baloo+2:wght@600;700;800&family=Nunito:ital,wght@0,400;0,600;0,700;0,800;1,600"
+           "&family=Caveat:wght@700&display=swap")
 e = html.escape
 
 
 def rd(path, default):
-    try:
-        return json.loads(Path(path).read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return default
+    return rubriques.rd(path, default)
 
 
 def dt(ts):
     return datetime.fromtimestamp(ts, TZ)
 
 
-def fmt_day(ts):
-    d = dt(ts)
+def date_de(iso):
+    return datetime.fromisoformat(iso).date()
+
+
+def en_lettres(iso):
+    d = date_de(iso)
     return f"{JOURS_L[d.weekday()]} {d.day} {MOIS[d.month - 1]}"
 
 
-def fmt_short(ts):
-    d = dt(ts)
-    return f"{JOURS[d.weekday()]} {d.day} {MOIS_C[d.month - 1]} · {d:%H:%M}"
-
-
-def fmt_date_c(ts):
-    d = dt(ts)
-    return f"{JOURS[d.weekday()].capitalize()} {d.day} {MOIS_C[d.month - 1]}"
-
-
-def av(name):
-    return "c%d" % (int(hashlib.md5(name.encode()).hexdigest(), 16) % 5 + 1)
+def en_court(iso):
+    d = date_de(iso)
+    return f"{JOURS[d.weekday()].rstrip('.')} {d.day}"
 
 
 def para(text):
     """Texte brut -> HTML (échappé, retours à la ligne conservés)."""
-    return e(text).replace("\n", "<br>")
+    return e(str(text or "")).replace("\n", "<br>")
 
 
-def level(words):
-    minutes = max(1, round(words / 200))
-    if minutes <= 1:
-        return "v", minutes
-    if minutes <= 3:
-        return "b", minutes
-    if minutes <= 5:
-        return "r", minutes
-    return "n", minutes
+def pluriel(n, mot):
+    return f"{n} {mot}{'s' if n > 1 else ''}"
 
 
-LEVEL_NAME = {"v": "verte", "b": "bleue", "r": "rouge", "n": "noire"}
+def heure_tri(heure):
+    m = re.search(r"(\d{1,2})\s*h\s*(\d{2})?", heure or "")
+    return int(m.group(1)) * 60 + int(m.group(2) or 0) if m else 24 * 60
 
 
 def _version_assets():
@@ -102,279 +94,377 @@ class Site:
     def __init__(self, data_dir):
         self.dir = Path(data_dir)
         cfg = rd(self.dir / "categories.json", {})
-        self.meta = {
-            "title": "La Familia", "tagline": "Journal du séjour", "place": "", "edition_label": "Édition du",
-            **cfg.get("site", {}),
-        }
+        self.meta = {"title": "La tribu", "place": "", **cfg.get("site", {})}
         self.cats = cfg.get("categories", [])
-        self.fallback = cfg.get("fallback", {"slug": "en-vrac", "name": "En vrac", "description": "Ce qui n'a pas encore trouvé sa rubrique."})
         self.items = rd(self.dir / "items.json", [])
         self.jeu = self._charge_jeu()
         self.prive = self.dir / "prive"  # données familiales : jamais dans le dépôt
         self.archives = rd(self.prive / "archives.json", [])
+        self.planning = rd(self.prive / "planning.json", {})
         self.lecteur = (self.dir.parent / "lecteur" / "index.html").exists()  # journal feuilletable, servi par nginx
         self.enrich = rd(self.dir / "enrich.json", {})
-        # Réglages du propriétaire (panneau d'administration) : jamais écrasés par une édition
-        ov = rd(self.dir / "overrides.json", {})
-        self.hidden_items = set((ov.get("retires") or {}).get("items", []))
-        hidden_articles = set((ov.get("retires") or {}).get("articles", []))
-        une_on, une_off = set((ov.get("une") or {}).get("on", [])), set((ov.get("une") or {}).get("off", []))
-        for it in self.items:
-            if it["id"] in une_off:
-                it.pop("une", None)
-            elif it["id"] in une_on:
-                it["une"] = True
-        self.retired = []
-        self.held = set(self.enrich.get("hold", {}).keys())
+        self.aujourdhui = os.environ.get("AUJOURDHUI") or datetime.now(TZ).date().isoformat()
+        retires, retires_pages, off_ok = rubriques.masques(self.dir)
+        held = set(self.enrich.get("hold", {}))
+        reviewed = set(self.enrich.get("reviewed", []))
         self.captions = self.enrich.get("captions", {})
-        # Tableaux, captures et documents : affichés en entier, jamais rognés
+        self.cl = self.enrich.get("classification", {})
         self.fit = set(self.enrich.get("fit", []))
-        # Éléments marqués importants : alimentent la une et les temps forts du jour
-        self.important = set(self.enrich.get("importants", []))
-        self.articles = sorted([a for a in self.enrich.get("articles", []) if a.get("id") not in hidden_articles],
-                               key=lambda a: a.get("date", 0), reverse=True)
-        self.by_id = {i["id"]: i for i in self.items}
-        slugs = {c["slug"] for c in self.cats}
-        cls = self.enrich.get("classification", {})
-        self.reviewed = set(self.enrich.get("reviewed", []))
-        self.visible = []
-        self.held_items = []
-        self.pending = []
-        self.unclassified = []
-        self.cat_of = {}
-        for it in sorted(self.items, key=lambda x: x["ts"], reverse=True):
-            if it["id"] in self.hidden_items:
+        self.billets = self.enrich.get("billets", {})
+        self.votes = rubriques.votes(self.dir)
+        self.unes = {j: u for j, u in self.enrich.get("unes", {}).items() if f"une-{j}" not in retires_pages}
+        self.collector = self.enrich.get("collector") or None
+        self.retired, self.held_items, self.pending, self.off_attente, self.visible = [], [], [], [], []
+        for it in sorted(self.items, key=lambda x: x["ts"]):
+            if it["id"] in retires:
                 self.retired.append(it["id"])
-                continue
-            if it.get("hold") or it["id"] in self.held:
+            elif it.get("hold") or it["id"] in held:
                 self.held_items.append(it["id"])
-                continue
-            # Une photo ou une vidéo n'est publiée qu'après avoir été examinée (liste « reviewed »).
-            if it["kind"] in ("photo", "video") and it["id"] not in self.reviewed:
-                self.pending.append(it["id"])
-                continue
-            mine = [s for s in cls.get(it["id"], []) if s in slugs]
-            if not mine:
-                mine = [self.fallback["slug"]]
-                self.unclassified.append(it["id"])
-            self.cat_of[it["id"]] = mine
-            self.visible.append(it)
-        if self.unclassified:
-            self.cats_all = self.cats + [self.fallback]
-        else:
-            self.cats_all = list(self.cats)
-        self.cat_by_slug = {c["slug"]: c for c in self.cats_all}
-
-    def latest_day(self):
-        return dt(self.visible[0]["ts"]).date() if self.visible else None
-
-    def highlights(self):
-        """Faits marquants, dans cet ordre : ce qu'un membre a marqué 📰 (36 h), puis ce que Claude juge important
-        aujourd'hui, puis les photos et vidéos du jour. Le premier va à la une."""
-        if not self.visible:
-            return []
-        newest, day = self.visible[0]["ts"], self.latest_day()
-        marques = [i for i in self.visible if i.get("une") and i["ts"] >= newest - 36 * 3600]
-        today = [i for i in self.visible if dt(i["ts"]).date() == day and not i.get("une")]
-        importants = [i for i in today if i["id"] in self.important]
-        medias = [i for i in today if i["id"] not in self.important and i["kind"] in ("photo", "video")]
-        out, vus = [], set()
-        for i in marques + importants + medias:
-            if i["id"] not in vus:
-                vus.add(i["id"])
-                out.append(i)
-        return out[:6]
-
-    def hero_item(self, p):
-        """La une quand elle montre un fait marquant : photo, vidéo ou message."""
-        cap = self.captions.get(p["id"]) or ""
-        txt = (p.get("text") or "").strip()
-        kick = ("Choix de la famille" if p.get("une") else "À la une")
-        who = f'<div class="by label">{e(p["author"])} · {e(fmt_short(p["ts"]))}</div>'
-        kicker = f'<div class="kicker"><i class="dot r"></i><span class="label">{kick}</span></div>'
-        if p["kind"] == "photo":
-            fit = " fit" if self.is_fit(p) else ""
-            media = (f'<a class="photo real hero{fit}" href="{e(p["media"])}" data-full>'
-                     f'<img src="{e(p["media"])}" alt="{e(cap or txt[:90])}"></a>')
-        elif p["kind"] == "video":
-            poster = f' poster="{e(p["poster"])}"' if p.get("poster") else ""
-            media = (f'<div class="hero-video"><video controls preload="metadata" playsinline{poster}>'
-                     f'<source src="{e(p["media"])}"></video></div>')
-        else:
-            return (f'<article>{kicker}<blockquote class="herotext"><p>{para(txt)}</p></blockquote>{who}</article>')
-        titre = cap or (txt if len(txt) <= 90 else fmt_day(p["ts"]).capitalize())
-        suite = txt if txt and txt != titre else ""
-        return (f'<article>{media}{kicker}<h2>{e(titre)}</h2>'
-                f'{f"<p class=chapo>{para(suite)}</p>" if suite else ""}{who}</article>')
-
-    def pick_featured(self):
-        """La une : l'article le plus récent. Si plusieurs sont du même jour, le choix de Claude l'emporte."""
-        if not self.articles:
-            return None
-        newest = dt(self.articles[0]["date"]).date()
-        same = [a for a in self.articles if dt(a["date"]).date() == newest]
-        # Une brève (moins de 120 mots) ne passe en une que s'il n'y a aucun récit ce jour-là
-        recits = [a for a in same if self.article_words(a) >= 120]
-        pool = recits or same
-        for a in pool:
-            if a["id"] == self.enrich.get("featured"):
-                return a
-        return max(pool, key=lambda a: (self.article_words(a), len(a.get("items", []))))
-
-    def is_fit(self, it):
-        return bool(it.get("fit")) or it["id"] in self.fit
+            elif it.get("cmd") == "off" and it["id"] not in off_ok:
+                self.off_attente.append(it["id"])
+            elif it["kind"] != "text" and it["id"] not in reviewed:
+                self.pending.append(it["id"])  # publiée seulement après examen
+            else:
+                self.visible.append(it)
+        self.by_id = {i["id"]: i for i in self.visible}
+        self.tailles = {}
 
     # --- sélection ---
-    def in_cat(self, slug):
-        return [i for i in self.visible if slug in self.cat_of[i["id"]]]
+    def medias(self, jour=None):
+        return [i for i in self.visible if i["kind"] != "text" and i.get("cmd") != "off"
+                and (jour is None or rubriques.jour(i["ts"]) == jour)]
 
-    def photos(self, items=None):
-        return [i for i in (items if items is not None else self.visible) if i["kind"] == "photo"]
+    def avec(self, cmd, jour=None):
+        return [i for i in self.visible if i.get("cmd") == cmd and (jour is None or rubriques.jour(i["ts"]) == jour)]
 
-    def videos(self, items=None):
-        return [i for i in (items if items is not None else self.visible) if i["kind"] == "video"]
+    def nb_votes(self, it):
+        return self.votes.get(it.get("mid"), 0)
 
-    def texts(self, items=None):
-        return [i for i in (items if items is not None else self.visible) if i["kind"] == "text"]
+    def billet(self, it):
+        """Le billet écrit par la rédaction, sinon le message tel quel."""
+        b = self.billets.get(it["id"])
+        if b:
+            return b
+        t = rubriques.typo(it.get("text") or "")
+        return {"titre": "", "texte": t, "citation": t, "qui": "", "signature": "", "reponse": ""}
 
-    def article_words(self, a):
-        return sum(len(p.split()) for p in a.get("paragraphs", [])) + len(a.get("chapo", "").split())
+    def matinale(self, jour):
+        lignes = [(x.get("heure", ""), x.get("texte", "")) for x in self.planning.get(jour, [])]
+        for it in self.avec("programme"):
+            b = self.billets.get(it["id"])
+            if b:
+                lignes += [(x.get("heure", ""), x["texte"]) for x in b.get("lignes", []) if x.get("jour") == jour]
+            elif rubriques.jour_programme(it["ts"]) == jour and it.get("text"):
+                lignes.append(("", rubriques.typo(it["text"])))
+        return sorted(lignes, key=lambda x: heure_tri(x[0]))
 
-    # --- composants ---
-    def texte_dessous(self, it, vu):
-        """Le message écrit avec la photo ou la vidéo : toujours visible en entier, jamais remplacé par la légende."""
-        txt = (it.get("text") or "").strip()
-        return txt if txt and txt != vu else ""
+    def jours_editions(self):
+        """Les jours qui ont une édition : un message à commande, une photo ou une une la veille, ou du nouveau le jour même."""
+        jours = set()
+        for it in self.visible:
+            if it.get("cmd") or it["kind"] != "text":
+                j = rubriques.jour(it["ts"])
+                jours |= {j, rubriques.decale(j, 1)}
+        jours |= {rubriques.decale(j, 1) for j in self.unes}
+        jours |= {j for j in self.planning if self.matinale(j)}
+        return sorted(j for j in jours if j <= self.aujourdhui)
 
-    def photo_tile(self, it, base):
-        cap = self.captions.get(it["id"]) or ""
-        txt = (it.get("text") or "").strip()
-        # Sur l'image : la légende, sinon un message court. Le message complet est écrit sous l'image.
-        vu = cap or (txt if len(txt) <= 90 else "")
-        who = f"{it['author']} · {fmt_short(it['ts'])}"
-        fit = " fit" if self.is_fit(it) else ""
-        tile = (
-            f'<a class="photo real{fit}" href="{base}{e(it["media"])}" data-full>'
-            f'<img loading="lazy" src="{base}{e(it["media"])}" alt="{e(cap or txt[:90] or "Photo de " + it["author"])}">'
-            f'<div class="cap">{e(who)}{" · " + e(vu) if vu else ""}</div></a>'
-        )
-        below = self.texte_dessous(it, vu)
-        return f'<div class="pcard">{tile}<p class="ptext">{para(below)}</p></div>' if below else tile
+    # --- images ---
+    def vignette(self, it):
+        """(chemin de la vignette, largeur, hauteur) ; la photo elle-même si la vignette ne peut pas être faite."""
+        source = it.get("poster") if it["kind"] == "video" else it.get("media")
+        if not source:
+            return "", 4, 3
+        if source in self.tailles:
+            return self.tailles[source]
+        src = self.dir / source
+        mini = self.dir / "media" / "mini" / (Path(source).stem + ".jpg")
+        rel, w, h = source, 4, 3
+        try:
+            if not mini.exists() and src.exists():
+                mini.parent.mkdir(parents=True, exist_ok=True)
+                subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(src), "-frames:v", "1",
+                                "-vf", "scale='min(480,iw)':-2", "-q:v", "6", str(mini)], check=True, capture_output=True, timeout=60)
+            if mini.exists():
+                rel = "media/mini/" + mini.name
+            out = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height",
+                                  "-of", "csv=p=0", str(self.dir / rel)], check=True, capture_output=True, text=True, timeout=30).stdout
+            w, h = (int(x) for x in out.strip().split(",")[:2])
+        except Exception as exc:
+            print("vignette impossible :", source, repr(exc), file=sys.stderr)
+        self.tailles[source] = (rel, w, h)
+        return self.tailles[source]
 
-    def video_card(self, it, base):
-        cap = self.captions.get(it["id"]) or ""
-        poster = f' poster="{base}{e(it["poster"])}"' if it.get("poster") else ""
-        below = self.texte_dessous(it, cap)
-        return (
-            f'<figure class="vid"><video controls preload="metadata" playsinline{poster}>'
-            f'<source src="{base}{e(it["media"])}"></video>'
-            f'<figcaption><b>{e(it["author"])}</b> · {e(fmt_short(it["ts"]))}{" · " + e(cap) if cap else ""}</figcaption>'
-            f'{f"<p class=ptext>{para(below)}</p>" if below else ""}</figure>'
-        )
+    def tuile(self, it, base, extra=""):
+        rel, w, h = self.vignette(it)
+        legende = self.captions.get(it["id"]) or (it.get("text") or "")[:120]
+        bas = " · ".join(x for x in [legende, it.get("author", "")] if x)
+        rub = " ".join(self.cl.get(it["id"], []))
+        video = it["kind"] == "video"
+        return (f'<a class="tuile{" video" if video else ""}" href="{base}{e(it["media"])}" data-full data-legende="{e(bas)}" '
+                f'data-r="{e(rub)}"{extra} style="aspect-ratio:{w}/{h}"><img loading="lazy" decoding="async" src="{base}{e(rel)}" '
+                f'alt="{e(legende or "Photo")}"></a>')
 
-    def msg(self, it):
-        return (
-            f'<div class="msg"><span class="av {av(it["author"])}">{e(it["author"][:1].upper())}</span>'
-            f'<div><b>{e(it["author"])}</b><time>{e(fmt_short(it["ts"]))}</time><p>{para(it["text"])}</p></div></div>'
-        )
+    # --- composants d'une édition ---
+    def bloc(self, classe, titre, mention, corps):
+        return (f'<section class="rubrique {classe}"><div class="kick"><span>{e(titre)}</span><i>{e(mention)}</i></div>{corps}</section>')
 
-    def cat_chip(self, slug, base):
-        c = self.cat_by_slug.get(slug)
-        if not c:
+    def photo_du_billet(self, it, base):
+        return self.tuile(it, base) if it["kind"] != "text" else ""
+
+    def html_exploit(self, it, base, jour=""):
+        b, v = self.billet(it), self.nb_votes(it)
+        titre = f'<h3>{e(b.get("titre", ""))}</h3>' if b.get("titre") else ""
+        voix = f'<span class="vote">\U0001F3C6 {v} voix</span>' if v else '<span class="vote vide">\U0001F3C6 Vote dans le groupe</span>'
+        return f'<div class="exploit">{titre}<p>{para(b.get("texte"))}</p>{self.photo_du_billet(it, base)}{voix}</div>'
+
+    def html_citation(self, it):
+        b = self.billet(it)
+        qui = f'<cite>{e(b["qui"])}</cite>' if b.get("qui") else ""
+        return f'<blockquote><p>«\u00a0{para(b.get("citation"))}\u00a0»</p>{qui}</blockquote>'
+
+    def html_courrier(self, it):
+        b = self.billet(it)
+        rep = f'<p class="reponse"><b>La rédaction répond :</b> {para(b["reponse"])}</p>' if b.get("reponse") else ""
+        return (f'<div class="courrier"><p>«\u00a0{para(b.get("texte"))}\u00a0» <i>{e(b.get("signature") or "Un lecteur")}</i></p>{rep}</div>')
+
+    def selecteur(self, jours, courant, base):
+        futurs = [j for j in sorted(self.planning) if j > self.aujourdhui]
+        liens = "".join(f'<a class="{"on" if j == courant else ""}" href="{base}editions/{j}.html">{e(en_court(j))}</a>' for j in jours)
+        liens += "".join(f'<span>{e(en_court(j))}</span>' for j in futurs[:4])
+        return f'<nav class="jours" aria-label="Les éditions">{liens}</nav>' if liens else ""
+
+    def corps_edition(self, jour, base):
+        veille = rubriques.decale(jour, -1)
+        parts = []
+        lignes = self.matinale(jour)
+        if lignes:
+            li = "".join(f'<li><b>{e(h)}</b><span>{para(t)}</span></li>' for h, t in lignes)
+            parts.append(f'<section class="matinale"><h2>La <span>matinale</span></h2><ul>{li}</ul></section>')
+        u, photos = self.unes.get(veille), self.medias(veille)
+        if u:
+            cover = self.by_id.get(u.get("cover") or "")
+            if not cover or cover["kind"] != "photo":
+                cover = next((p for p in photos if p["kind"] == "photo"), None)
+            image = ""
+            if cover:
+                image = (f'<a class="grande" href="{base}{e(cover["media"])}" data-full><img src="{base}{e(cover["media"])}" alt="{e(u.get("legende", ""))}"></a>'
+                         + (f'<p class="legende">{e(u["legende"])}</p>' if u.get("legende") and cover["id"] == u.get("cover") else ""))
+            accroche = f'<em>{e(u["accroche"])}</em>' if u.get("accroche") else ""
+            recit = "".join(f"<p>{para(p)}</p>" for p in u.get("paragraphes", []))
+            parts.append(self.bloc("une", "À la une", en_lettres(veille),
+                                   f'<h2>{e(u["titre"])}{accroche}</h2>{image}<p class="chapo">{para(u["chapo"])}</p>'
+                                   f'<details><summary>Lire le récit</summary>{recit}</details>'))
+        elif photos:
+            p = next((p for p in photos if p.get("une") or p["id"] in self.enrich.get("importants", [])), photos[0])
+            parts.append(self.bloc("une", "Hier en images", en_lettres(veille), self.tuile(p, base)))
+        flashs = [i for i in self.avec("flash") if rubriques.jour(i["ts"]) == jour
+                  or (rubriques.jour(i["ts"]) == veille and dt(i["ts"]).hour >= 20)]
+        if flashs:
+            corps = ""
+            for it in reversed(flashs):
+                b = self.billet(it)
+                titre = f'<h3>{e(b["titre"])}</h3>' if b.get("titre") else ""
+                corps += f'<div class="bref">{titre}<p>{para(b.get("texte"))}</p>{self.photo_du_billet(it, base)}</div>'
+            parts.append(self.bloc("flash", "Flash", "en direct" if jour == self.aujourdhui else "", corps))
+        exploits = sorted(self.avec("exploit", veille), key=self.nb_votes, reverse=True)
+        if exploits:
+            parts.append(self.bloc("exploits", "L'exploit" if len(exploits) == 1 else "Les exploits", "",
+                                   "".join(self.html_exploit(i, base) for i in exploits)))
+        for cmd, classe, titre, rendu in (
+                ("citation", "citations", "La citation", self.html_citation),
+                ("off", "off", "Le off", lambda i: f'<div class="indiscret"><p>{para(self.billet(i).get("texte"))}</p>{self.photo_du_billet(i, base)}</div>'),
+                ("plainte", "courriers", "Courrier des lecteurs", self.html_courrier)):
+            its = self.avec(cmd, veille)
+            if its:
+                parts.append(self.bloc(classe, titre, "", "".join(rendu(i) for i in its)))
+        if photos:
+            bande = "".join(self.tuile(p, base) for p in photos[:6])
+            parts.append(self.bloc("photos", "Les photos d'hier", pluriel(len(photos), "photo"),
+                                   f'<div class="bande">{bande}</div><a class="bouton" href="{base}galerie.html#j-{veille}">Ouvrir la galerie</a>'))
+        demain = [i for i in self.visible if i.get("cmd") in ("exploit", "citation", "off", "plainte") and rubriques.jour(i["ts"]) == jour]
+        if demain and jour == self.aujourdhui:
+            parts.append(f'<p class="attente">{pluriel(len(demain), "contribution")} pour l\'édition de demain matin.</p>')
+        return "".join(parts)
+
+    def mode_emploi(self):
+        lignes = [("#flash", "une actualité, publiée dans la journée"), ("#exploit", "une candidature au Hall of Fame (votez avec \U0001F3C6)"),
+                  ("#citation", "une phrase mémorable"), ("#off", "une indiscrétion sans nom : envoyez-la en message privé"),
+                  ("#plainte", "le courrier des lecteurs"), ("#programme", "un rendez-vous pour la matinale")]
+        li = "".join(f"<li><b>{a}</b> {b}</li>" for a, b in lignes)
+        return ('<section class="rubrique emploi"><div class="kick"><span>Écrire à la rédaction</span></div>'
+                f'<ul>{li}</ul><p>Les photos : rien à écrire, elles vont toutes dans la galerie.</p></section>')
+
+    def page_edition(self, jour, jours, base):
+        n = jours.index(jour) + 1
+        sous = f"{en_lettres(jour).capitalize()} · n° {n}"
+        corps = self.corps_edition(jour, base) or '<p class="attente">Rien à signaler ce jour-là.</p>'
+        spec = (f'<section class="rubrique"><a class="bouton or" href="{base}collector.html">L\'édition collector est parue</a></section>'
+                if self.collector else "")
+        body = self.selecteur(jours, jour, base) + spec + corps
+        return self.layout(f'{en_lettres(jour).capitalize()} · {self.meta["title"]}', body, base, "edition", compact=False, sous=sous)
+
+    def page_accueil(self, jours):
+        if jours:
+            return self.page_edition(jours[-1], jours, "")
+        corps = ('<section class="matinale"><h2>Rendez-vous à <span>Châtel</span></h2><p>La première édition paraîtra pendant le séjour.</p></section>'
+                 + ('<section class="rubrique"><a class="bouton" href="journal/index.html">Feuilleter L\'Écho de la Tribu</a></section>' if self.lecteur else "")
+                 + self.mode_emploi())
+        return self.layout(self.meta["title"], self.selecteur([], "", "") + corps, "", "edition", compact=False, sous="Bientôt")
+
+    def bandeau(self, titre, accent, texte=""):
+        return f'<header class="ban"><h2>{e(titre)} <span>{e(accent)}</span></h2><p>{e(texte)}</p></header>'
+
+    def page_galerie(self):
+        medias = self.medias()
+        presentes = {s for p in medias for s in self.cl.get(p["id"], [])}
+        puces = '<button type="button" class="on" data-f="">Tout</button>' + "".join(
+            f'<button type="button" data-f="{e(c["slug"])}">{e(c["name"])}</button>' for c in self.cats if c["slug"] in presentes)
+        parts = [self.bandeau("La", "galerie", "Toutes les photos du séjour, jour par jour."), f'<div class="puces" id="puces">{puces}</div>' if presentes else ""]
+        for j in sorted({rubriques.jour(p["ts"]) for p in medias}, reverse=True):
+            its = self.medias(j)
+            parts.append(self.bloc("jour-galerie", en_lettres(j), pluriel(len(its), "photo"),
+                                   f'<div class="grille">{"".join(self.tuile(p, "") for p in its)}</div>').replace(
+                '<section class="rubrique', f'<section id="j-{j}" class="rubrique', 1))
+        if not medias:
+            parts.append('<p class="attente">Les premières photos du groupe arriveront ici.</p>')
+        return self.layout(f'La galerie · {self.meta["title"]}', "".join(parts), "", "galerie")
+
+    def classement(self):
+        return sorted(self.avec("exploit"), key=lambda i: (-self.nb_votes(i), i["ts"]))
+
+    def html_rang(self, k, it):
+        b, v = self.billet(it), self.nb_votes(it)
+        nom = b.get("titre") or b.get("texte") or ""
+        detail = b.get("texte") if b.get("titre") else ""
+        quand = en_lettres(rubriques.jour(it["ts"]))
+        return (f'<li><b>{k}</b><div><strong>{e(nom)}</strong>{f"<p>{para(detail)}</p>" if detail else ""}<small>{e(quand)}</small></div>'
+                f'<span class="vote">{v}</span></li>')
+
+    def page_palmares(self):
+        parts = [self.bandeau("Hall of", "Fame", "Classé aux votes : réagissez avec \U0001F3C6 au message dans le groupe.")]
+        ex = self.classement()
+        if ex:
+            parts.append(f'<ol class="rangs">{"".join(self.html_rang(k, i) for k, i in enumerate(ex, 1))}</ol>')
+        citations = list(reversed(self.avec("citation")))
+        if citations:
+            parts.append(self.bloc("citations", "Le mur des citations", str(len(citations)), "".join(self.html_citation(i) for i in citations)))
+        plaintes = list(reversed(self.avec("plainte")))
+        if plaintes:
+            parts.append(self.bloc("courriers", "Les grandes affaires du chalet", str(len(plaintes)), "".join(self.html_courrier(i) for i in plaintes)))
+        if len(parts) == 1:
+            parts.append('<p class="attente">Le palmarès attend ses premiers exploits : écrivez #exploit dans le groupe.</p>')
+        return self.layout(f'Hall of Fame · {self.meta["title"]}', "".join(parts), "", "palmares")
+
+    # --- édition collector ---
+    def morceaux_collector(self):
+        c = self.collector
+        citations = [self.by_id[i] for i in c.get("citations", []) if i in self.by_id]
+        photos = [self.by_id[i] for i in c.get("photos", []) if i in self.by_id]
+        return c, self.classement()[:10], citations, photos
+
+    def page_collector(self, pdf):
+        c, hall, citations, photos = self.morceaux_collector()
+        parts = [self.bandeau("Édition", "collector", c["titre"]),
+                 f'<section class="rubrique une"><p class="chapo">{para(c["chapo"])}</p></section>']
+        if pdf:
+            parts.append(f'<section class="rubrique"><a class="bouton or" href="{e(pdf)}">Télécharger le supplément (PDF)</a></section>')
+        if hall:
+            parts.append(self.bloc("", "Le Hall of Fame définitif", "", f'<ol class="rangs">{"".join(self.html_rang(k, i) for k, i in enumerate(hall, 1))}</ol>'))
+        if citations:
+            parts.append(self.bloc("citations", "Les citations de la semaine", "", "".join(self.html_citation(i) for i in citations)))
+        if photos:
+            parts.append(self.bloc("photos", "La rétrospective", pluriel(len(photos), "photo"), f'<div class="grille">{"".join(self.tuile(p, "") for p in photos)}</div>'))
+        if c.get("affaires"):
+            parts.append(self.bloc("courriers", "Les grandes affaires du chalet", "", "".join(
+                f'<div class="courrier"><h3>{e(a["titre"])}</h3><p>{para(a["texte"])}</p></div>' for a in c["affaires"])))
+        if c.get("distinctions"):
+            parts.append(self.bloc("exploits", "Les distinctions", "", "".join(
+                f'<div class="exploit"><h3>{e(d["titre"])}</h3><p><b>{e(d["qui"])}</b> : {para(d["motif"])}</p></div>' for d in c["distinctions"])))
+        parts.append(self.bloc("bilan", "Le bilan de la rédaction", "", "".join(f"<p>{para(p)}</p>" for p in c.get("bilan", []))))
+        return self.layout(f'Édition collector · {self.meta["title"]}', "".join(parts), "", "kiosque")
+
+    def supplement_pdf(self):
+        """Supplément A4 de l'édition collector, fabriqué une seule fois (par version du collector) avec WeasyPrint."""
+        if not self.collector:
             return ""
-        return f'<a class="chip" href="{base}cat/{e(slug)}.html">{e(c["name"])}</a>'
+        media = self.dir / "media"
+        media.mkdir(exist_ok=True)
+        pdf = media / f'supplement-{self.collector.get("ts", 0)}.pdf'
+        source = media / "supplement.html"
+        c, hall, citations, photos = self.morceaux_collector()
+        h = [f'<!doctype html><html lang="fr"><head><meta charset="utf-8"><link rel="stylesheet" href="{POLICES}"><style>{CSS_PDF}</style></head><body>',
+             f'<header><h1>L\'Écho de la Tribu</h1><p>Supplément collector · Châtel</p></header><h2 class="titre">{e(c["titre"])}</h2><p class="chapo">{para(c["chapo"])}</p>']
+        if hall:
+            h.append('<h3>Le Hall of Fame définitif</h3><ol>' + "".join(
+                f'<li><b>{e(self.billet(i).get("titre") or self.billet(i).get("texte"))}</b> ({self.nb_votes(i)} voix)</li>' for i in hall) + '</ol>')
+        if citations:
+            h.append('<h3>Les citations de la semaine</h3>' + "".join(self.html_citation(i) for i in citations))
+        if photos:
+            h.append('<h3>La rétrospective</h3><div class="photos">' + "".join(
+                f'<figure><img src="{e(Path(p["media"]).name)}"><figcaption>{e(self.captions.get(p["id"], ""))}</figcaption></figure>'
+                for p in photos if p["kind"] == "photo") + '</div>')
+        for titre, liste, rendu in (("Les grandes affaires du chalet", c.get("affaires"), lambda a: f'<p><b>{e(a["titre"])}.</b> {para(a["texte"])}</p>'),
+                                    ("Les distinctions", c.get("distinctions"), lambda d: f'<p><b>{e(d["titre"])}</b> : {e(d["qui"])}. {para(d["motif"])}</p>'),
+                                    ("Le bilan de la rédaction", c.get("bilan"), lambda p: f"<p>{para(p)}</p>")):
+            if liste:
+                h.append(f"<h3>{titre}</h3>" + "".join(rendu(x) for x in liste))
+        source.write_text("".join(h) + "</body></html>", encoding="utf-8")
+        if not pdf.exists():
+            outil = shutil.which("weasyprint")
+            if not outil:
+                print("supplément PDF : weasyprint absent", file=sys.stderr)
+                return ""
+            try:
+                subprocess.run([outil, str(source), str(pdf)], check=True, capture_output=True, timeout=240)
+            except Exception as exc:
+                print("supplément PDF impossible :", repr(exc), file=sys.stderr)
+                pdf.unlink(missing_ok=True)
+                return ""
+        return "media/" + pdf.name
 
-    def article_card(self, a, base, big=False):
-        w = self.article_words(a)
-        lv, mn = level(w)
-        cover = self.by_id.get(a.get("cover") or "")
-        if cover and cover["kind"] == "photo":
-            fit = " fit" if self.is_fit(cover) else ""
-            pic = f'<div class="photo real{fit}"><img loading="lazy" src="{base}{e(cover["media"])}" alt=""></div>'
+    def page_kiosque(self, jours, pdf):
+        parts = [self.bandeau("Le", "kiosque", "Le journal papier, les éditions et les bonus.")]
+        if self.collector:
+            parts.append('<section class="rubrique"><a class="bouton or" href="collector.html">Lire l\'édition collector</a>'
+                         + (f'<a class="bouton" href="{e(pdf)}">Télécharger le supplément (PDF)</a>' if pdf else "") + '</section>')
         else:
-            pic = '<div class="photo"></div>'
-        cat = self.cat_by_slug.get(a.get("category", ""))
-        return (
-            f'<article class="acard{" big" if big else ""}"><a href="{base}article/{e(a["id"])}.html" class="acard-in">{pic}'
-            f'<div class="kicker"><i class="dot {lv}"></i><span class="label">{e(cat["name"]) + " · " if cat else ""}{mn} min</span></div>'
-            f'<h3>{e(a["title"])}</h3><p>{e(a.get("chapo", ""))}</p></a></article>'
-        )
+            parts.append('<section class="rubrique"><div class="exploit"><h3>L\'édition collector</h3><p>Le bilan de la semaine paraîtra le 26 décembre au soir.</p></div></section>')
+        cartes = []
+        if self.lecteur:
+            cartes.append(("journal/index.html", "Feuilleter L'Écho de la Tribu", "rouge"))
+        if (self.prive / "guide_nuls.json").exists():
+            cartes.append(("bonne-annee.html", "Le guide de la fin d'année pour les Nuls", "lac"))
+        if self.archives:
+            cartes.append(("archives/index.html", "Les archives", "prune"))
+        if self.jeu and (self.jeu["st"]["demarre"] or self.jeu["st"].get("test")):
+            cartes.append(("jeux/index.html", "Le jeu de piste", "pin"))
+        if cartes:
+            parts.append('<section class="rubrique cartes">' + "".join(f'<a class="{c}" href="{h}">{e(t)}</a>' for h, t, c in cartes) + '</section>')
+        if jours:
+            parts.append(self.bloc("", "Toutes les éditions", "", '<ul class="editions">' + "".join(
+                f'<li><a href="editions/{j}.html"><b>{e(en_lettres(j).capitalize())}</b>'
+                f'<span>{e(" ".join(self.unes.get(rubriques.decale(j, -1), {}).get(c, "") for c in ("titre", "accroche")))}</span></a></li>' for j in reversed(jours)) + '</ul>'))
+        parts.append(self.mode_emploi())
+        return self.layout(f'Le kiosque · {self.meta["title"]}', "".join(parts), "", "kiosque")
 
     # --- mise en page ---
-    def layout(self, title, body, base, active, compact=True):
-        m = self.meta
-        words = m["title"].split()
-        h1 = (" ".join(words[:-1]) + " " if len(words) > 1 else "") + f"<span>{e(words[-1])}</span>"
-        actuel = {"home": "À la une", "fil": "Le fil", "voeux": "Le guide pour les Nuls", "archives": "Archives", "jeux": "Jeux"}
-        for c in self.cats_all:
-            actuel[c["slug"]] = c["name"]
-
-        def lien(cle, href, nom, aide="", nombre=""):
-            return ('<a class="' + ("on" if active == cle else "") + '" href="' + base + href + '"><span class="mn-nom">' + nom + '</span>'
-                    + ('<span class="mn-aide">' + e(aide) + '</span>' if aide else "")
-                    + ('<span class="mn-n">' + str(nombre) + '</span>' if nombre else "") + '</a>')
-
-        def deroulant(ident, titre, liens, actif, droite=False, titre_tel=""):
-            return ('<div class="plan-dd' + (" droite" if droite else "") + (" on" if actif else "") + '">'
-                    '<button class="plan-dd-b" type="button" aria-expanded="false" aria-haspopup="true" aria-controls="' + ident + '">'
-                    '<span class="dd-bur">' + titre + '</span><span class="dd-tel">' + titre_tel + '</span><i aria-hidden="true">▾</i></button>'
-                    '<div class="plan-dd-m" id="' + ident + '">' + "".join(liens) + '</div></div>')
-        cats_liens = [lien(c["slug"], "cat/" + c["slug"] + ".html", e(c["name"]), nombre=len(self.in_cat(c["slug"])) or "") for c in self.cats_all]
-        cat_actif = active in {c["slug"] for c in self.cats_all}
-        titre_rub = e(actuel[active]) if cat_actif else "Rubriques"
-        bonus = []
-        if self.jeu and (self.jeu["st"]["demarre"] or self.jeu["st"].get("test")):
-            pass
-        if self.lecteur:
-            bonus.append(lien("lecteur", "journal/index.html", "Feuilleter le journal", "L'Écho de la tribu, page par page"))
-        guide = (self.prive / "guide_nuls.json").exists()
-        if guide:
-            bonus.append(lien("voeux", "bonne-annee.html", "Le guide de la fin d'année pour les Nuls", "Messages de vœux à copier"))
-        if self.archives:
-            bonus.append(lien("archives", "archives/index.html", "Archives", "Pages de vieux journaux"))
-        titre_bonus = "Bonus"
-        jeux = (lien("jeux", "jeux/index.html", "Jeux") if self.jeu and (self.jeu["st"]["demarre"] or self.jeu["st"].get("test")) else "")
-        menu = ('<button class="plan-btn" id="plan-btn" type="button" aria-expanded="false" aria-controls="plan-liste">'
-                '<span>☰ Menu</span><span class="plan-cur">' + e(actuel.get(active, "")) + '</span></button>'
-                '<div class="plan-liste" id="plan-liste">'
-                + lien("home", "index.html", "À la une")
-                + deroulant("dd-rub", titre_rub, cats_liens, cat_actif, titre_tel="Rubriques")
-                + lien("fil", "fil.html", "Le fil") + jeux
-                + deroulant("dd-bonus", titre_bonus, bonus, active in ("voeux", "archives"), droite=True, titre_tel="Bonus") + '</div>')
-        ridges = (
-            '<div class="ridges" aria-hidden="true"><svg viewBox="0 0 1200 190" preserveAspectRatio="none">'
-            '<path d="M0 120 L90 70 L150 100 L260 30 L340 90 L420 55 L520 110 L640 40 L740 95 L840 60 L960 115 L1060 45 L1200 105 L1200 190 L0 190Z" fill="var(--ridge-1)"/>'
-            '<path d="M0 150 L110 105 L200 135 L300 85 L420 140 L540 95 L660 145 L780 100 L900 150 L1020 110 L1120 140 L1200 120 L1200 190 L0 190Z" fill="var(--ridge-2)"/>'
-            '<path d="M0 175 L140 140 L260 165 L400 130 L560 170 L700 138 L860 172 L1000 142 L1200 170 L1200 190 L0 190Z" fill="var(--ridge-3)"/>'
-            '<path d="M0 190 L0 184 L220 178 L520 186 L840 176 L1200 184 L1200 190Z" fill="var(--snow)"/></svg></div>'
-        )
-        sub = ""
-        if not compact:
-            # Date et heure de la dernière édition (écrites par edition.sh ; sinon, maintenant)
-            ed = rd(self.dir / "edition.json", {}).get("ts") or int(datetime.now(TZ).timestamp())
-            when = f"Dernière édition : {fmt_day(ed)} à {dt(ed):%H:%M}" if self.visible else "Première édition à venir"
-            sub = (
-                f'<div class="sub"><span><b>{e(when)}</b></span>'
-                '<span class="sign"><i class="dot v"></i>1 min</span><span class="sign"><i class="dot b"></i>3 min</span>'
-                '<span class="sign"><i class="dot r"></i>5 min</span><span class="label">Durée de lecture, comme sur les pistes</span></div>'
-            )
-        label = " · ".join(x for x in [m["tagline"], m.get("place", "")] if x)
+    def layout(self, title, body, base, active, compact=True, sous=""):
+        onglets = (("edition", "index.html", "\U0001F5DE\uFE0F", "Édition"), ("galerie", "galerie.html", "\U0001F4F7", "Galerie"),
+                   ("palmares", "palmares.html", "\U0001F3C6", "Palmarès"), ("kiosque", "kiosque.html", "\U0001F4DA", "Kiosque"))
+        actif = active if active in {o[0] for o in onglets} else "kiosque"
+        barre = "".join(f'<a class="{"on" if cle == actif else ""}" href="{base}{href}"><span>{ic}</span>{nom}</a>' for cle, href, ic, nom in onglets)
+        ligne = f'<p><span>En direct de Châtel</span>{f"<b>{e(sous)}</b>" if sous else ""}</p>' if not compact else ""
         return (
             '<!doctype html><html lang="fr"><head><meta charset="utf-8">'
-            '<meta name="viewport" content="width=device-width, initial-scale=1">'
+            '<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">'
             '<meta name="robots" content="noindex, nofollow">'
-            f'<title>{e(title)}</title>'
-            '<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700&family=Barlow:wght@400;500;600&family=Source+Serif+4:ital,opsz,wght@0,8..60,400;0,8..60,600;1,8..60,400&display=swap">'
+            f'<title>{e(title)}</title><link rel="stylesheet" href="{POLICES}">'
             f'<link rel="stylesheet" href="{base}assets/style.css?v={ASSET_V}"></head><body>'
-            f'<header class="mast band{" compact" if compact else ""}"><div class="wrap mast-in"><div class="bar">'
-            f'<span class="label">{e(label)}</span><button class="toggle" id="theme" type="button" aria-label="Changer de thème">Jour / nuit</button></div>'
-            f'<a class="home" href="{base}index.html"><h1>{h1}</h1></a>{sub}</div>{ridges}</header>'
-            f'<nav class="plan band" id="plan" aria-label="Rubriques"><div class="wrap">{menu}</div></nav>'
+            f'<header class="mast{" compact" if compact else ""}"><a href="{base}index.html"><h1>L\'Écho de la Tribu</h1></a>{ligne}</header>'
             f'<main>{body}</main>'
-            f'<footer class="band"><div class="wrap"><div><div class="big">{e(m["title"])}</div>'
-            '<p>Un journal tenu à plusieurs, mis à jour deux fois par jour avec ce qui circule dans le groupe.</p></div>'
-            '<div><span class="label">Accès réservé à la famille</span></div></div></footer>'
-            f'<div class="lb" id="lb" hidden><button type="button" aria-label="Fermer">×</button><img alt=""></div>'
+            f'<nav class="onglets" aria-label="Rubriques">{barre}</nav>'
+            '<div class="lb" id="lb" hidden><button type="button" aria-label="Fermer">×</button><div></div><p></p></div>'
             f'<script src="{base}assets/app.js?v={ASSET_V}"></script></body></html>'
         )
 
@@ -595,178 +685,17 @@ class Site:
             if self.jeu["st"].get("test"):  # aperçu complet, seulement en mode test
                 (d / "phrase-demo.html").write_text(self.page_jeu_phrase(demo=True), encoding="utf-8")
 
-    # --- pages ---
-    def page_home(self):
-        featured = self.pick_featured()
-        fil = self.texts()[:6]
-        hl = self.highlights()  # faits marquants : la une montre des moments, les articles viennent dessous
-        hero_article = bool(featured) and not hl
-        if hl:
-            une = self.hero_item(hl[0])
-        elif featured:
-            lv, mn = level(self.article_words(featured))
-            cat = self.cat_by_slug.get(featured.get("category", ""))
-            cover = self.by_id.get(featured.get("cover") or "")
-            if cover and cover["kind"] == "photo":
-                fit = " fit" if self.is_fit(cover) else ""
-                pic = f'<div class="photo real hero{fit}"><img src="{cover["media"]}" alt=""></div>'
-            else:
-                pic = '<div class="photo hero"><span class="soon">Photo à venir</span></div>'
-            une = (
-                f'<article><a class="plain" href="article/{e(featured["id"])}.html">{pic}'
-                f'<div class="kicker"><i class="dot {lv}"></i><span class="label">{e(cat["name"]) + " · " if cat else ""}{mn} min</span></div>'
-                f'<h2>{e(featured["title"])}</h2><p class="chapo">{e(featured.get("chapo", ""))}</p></a>'
-                f'<div class="by label">{e(fmt_date_c(featured["date"]))}</div></article>'
-            )
-        elif [i for i in self.highlights() if i["kind"] == "photo"]:
-            # Pas encore d'article : la une est la photo marquante de la journée
-            p = [i for i in self.highlights() if i["kind"] == "photo"][0]
-            cap = self.captions.get(p["id"]) or p.get("text") or "Les temps forts de la journée."
-            une = (
-                f'<article><div class="photo real hero{" fit" if self.is_fit(p) else ""}"><img src="{e(p["media"])}" alt="{e(cap)}"></div>'
-                f'<div class="kicker"><i class="dot v"></i><span class="label">À la une aujourd\'hui</span></div>'
-                f'<h2>{e(fmt_day(p["ts"]).capitalize())}</h2><p class="chapo">{e(cap)}</p>'
-                f'<div class="by label">{e(p["author"])} · {e(fmt_short(p["ts"]))}</div></article>'
-            )
-        else:
-            une = (
-                '<article><div class="photo hero"><span class="soon">Photo à venir</span></div>'
-                '<div class="kicker"><i class="dot v"></i><span class="label">Bientôt</span></div>'
-                '<h2>Le journal démarre bientôt</h2><p class="chapo">Les premières photos, vidéos et messages de la famille apparaîtront ici dès la première édition.</p></article>'
-            )
-        fil_html = "".join(self.msg(i) for i in fil) or '<p class="empty">Aucun message pour le moment.</p>'
-        body = [f'<section class="band" id="une"><div class="wrap une">{une}<aside class="fil" aria-label="Dans le fil"><h3>Dans le fil</h3>{fil_html}'
-                '<a class="more" href="fil.html">Tout le fil →</a></aside></div></section>']
-        hl = hl[1:]  # le premier fait marquant est déjà à la une
-        if hl:
-            media = [i for i in hl if i["kind"] == "photo"]
-            vids = [i for i in hl if i["kind"] == "video"]
-            msgs = [i for i in hl if i["kind"] == "text"][:4]
-            parts = []
-            if media:
-                parts.append(f'<div class="gal">{"".join(self.photo_tile(p, "") for p in media)}</div>')
-            if vids:
-                parts.append(f'<div class="vids">{"".join(self.video_card(v, "") for v in vids)}</div>')
-            if msgs:
-                parts.append('<div class="quotes">' + "".join(
-                    f'<blockquote class="q"><p>{para(t["text"])}</p><footer>{e(t["author"])} · {e(fmt_short(t["ts"]))}</footer></blockquote>'
-                    for t in msgs) + '</div>')
-            body.append(
-                f'<section class="s band" id="temps-forts"><div class="wrap"><div class="sec-h"><h2>Faits marquants</h2>'
-                f'<span class="label">{e(fmt_day(hl[0]["ts"]))}</span></div>{"".join(parts)}</div></section>'
-            )
-        breves = [(i, self.enrich["breves"][i["id"]]) for i in self.visible if i["id"] in self.enrich.get("breves", {})][:10]
-        if breves:
-            rows = []
-            for i, txt in breves:
-                thumb = (f'<a href="{e(i["media"])}" data-full><img class="bth" loading="lazy" src="{e(i["media"])}" alt=""></a>'
-                         if i["kind"] == "photo" else "")
-                rows.append(f'<li class="brv">{thumb}<div><p>{e(txt)}</p>'
-                            f'<span class="label">{e(i["author"])} · {e(fmt_short(i["ts"]))}</span></div></li>')
-            body.append(f'<section class="s band" id="en-bref"><div class="wrap"><div class="sec-h"><h2>En bref</h2></div><ul class="brvs">{"".join(rows)}</ul></div></section>')
-        others = [a for a in self.articles if not (hero_article and a["id"] == featured["id"])][:6]
-        if others:
-            cards = "".join(self.article_card(a, "") for a in others)
-            body.append(f'<section class="s band" id="journees"><div class="wrap"><div class="sec-h"><h2>Les journées</h2><span class="label">Un sujet commun, plusieurs voix</span></div><div class="acards">{cards}</div></div></section>')
-        tiles = []
-        for c in self.cats_all:
-            its = self.in_cat(c["slug"])
-            ph = self.photos(its)
-            if ph:
-                pic = f'<div class="photo real{" fit" if self.is_fit(ph[0]) else ""}"><img loading="lazy" src="{e(ph[0]["media"])}" alt=""></div>'
-            else:
-                pic = '<div class="photo"></div>'
-            counts = f'{len(ph)} photo{"s" if len(ph) > 1 else ""} · {len(self.videos(its))} vidéo{"s" if len(self.videos(its)) > 1 else ""} · {len(self.texts(its))} message{"s" if len(self.texts(its)) > 1 else ""}'
-            tiles.append(
-                f'<a class="rub" href="cat/{e(c["slug"])}.html">{pic}<h3>{e(c["name"])}</h3>'
-                f'<p>{e(c.get("description", ""))}</p><span class="label">{counts}</span></a>'
-            )
-        body.append(f'<section class="s band" id="rubriques"><div class="wrap"><div class="sec-h"><h2>Les rubriques</h2></div><div class="rubs">{"".join(tiles)}</div></div></section>')
-        ph = self.photos()[:6]
-        if ph:
-            body.append(
-                '<section class="s band" id="photos"><div class="wrap"><div class="sec-h"><h2>Dernières photos</h2>'
-                f'<span class="label">{len(self.photos())} au total</span></div><div class="gal">{"".join(self.photo_tile(p, "") for p in ph)}</div></div></section>'
-            )
-        vd = self.videos()[:2]
-        if vd:
-            body.append(
-                f'<section class="s band" id="videos"><div class="wrap"><div class="sec-h"><h2>Dernières vidéos</h2></div><div class="vids">{"".join(self.video_card(v, "") for v in vd)}</div></div></section>'
-            )
-        if (self.prive / "guide_nuls.json").exists():
-            body.append('<section class="s band" id="voeux"><div class="wrap"><div class="sec-h"><h2>Le guide de la fin d\'année pour les Nuls</h2></div>'
-                    '<a class="jeu-lien" href="bonne-annee.html">🎉 Messages de bonne année et d\'anniversaire à copier</a>'
-                    '<p class="label" style="margin-top:8px">Page 46 du journal papier</p></div></section>')
-        if self.lecteur:
-            body.insert(0, '<section class="s band" id="journal"><div class="wrap"><div class="sec-h"><h2>L\'Écho de la tribu</h2></div>'
-                           '<a class="jeu-lien" href="journal/index.html">📖 Feuilleter le journal</a></div></section>')
-        return self.layout(self.meta["title"] + " · Journal du séjour", "".join(body), "", "home", compact=False)
 
-    def page_cat(self, c):
-        its = self.in_cat(c["slug"])
-        arts = [a for a in self.articles if a.get("category") == c["slug"]]
-        parts = [
-            f'<section class="band"><div class="wrap head"><span class="label">Rubrique</span><h2>{e(c["name"])}</h2>'
-            f'<p class="chapo">{e(c.get("description", ""))}</p></div></section>'
-        ]
-        if arts:
-            parts.append(f'<section class="s band"><div class="wrap"><div class="sec-h"><h2>Histoires</h2></div><div class="acards">{"".join(self.article_card(a, "../") for a in arts)}</div></div></section>')
-        ph, vd, tx = self.photos(its), self.videos(its), self.texts(its)
-        if ph:
-            parts.append(f'<section class="s band"><div class="wrap"><div class="sec-h"><h2>Photos</h2><span class="label">{len(ph)}</span></div><div class="gal">{"".join(self.photo_tile(p, "../") for p in ph)}</div></div></section>')
-        if vd:
-            parts.append(f'<section class="s band"><div class="wrap"><div class="sec-h"><h2>Vidéos</h2><span class="label">{len(vd)}</span></div><div class="vids">{"".join(self.video_card(v, "../") for v in vd)}</div></div></section>')
-        if tx:
-            parts.append(f'<section class="s band"><div class="wrap"><div class="sec-h"><h2>Dans le fil</h2><span class="label">{len(tx)}</span></div><div class="feed">{"".join(self.msg(t) for t in tx)}</div></div></section>')
-        if not (ph or vd or tx or arts):
-            parts.append('<section class="s band"><div class="wrap"><p class="empty">Rien dans cette rubrique pour le moment.</p></div></section>')
-        return self.layout(f'{c["name"]} · {self.meta["title"]}', "".join(parts), "../", c["slug"])
-
-    def page_article(self, a):
-        lv, mn = level(self.article_words(a))
-        cat = self.cat_by_slug.get(a.get("category", ""))
-        figs = []
-        for iid in a.get("items", []):
-            it = self.by_id.get(iid)
-            if not it or it.get("hold") or iid in self.held or iid in self.hidden_items:
-                continue
-            cap = self.captions.get(iid) or it.get("text") or ""
-            if it["kind"] == "photo":
-                figs.append(f'<figure class="fig"><a href="../{e(it["media"])}" data-full><img src="../{e(it["media"])}" alt="{e(cap)}"></a><figcaption>{e(cap)}</figcaption></figure>')
-            elif it["kind"] == "video":
-                figs.append(self.video_card(it, "../"))
-        paras = "".join(f"<p>{para(p)}</p>" for p in a.get("paragraphs", []))
-        body = (
-            '<article class="band art"><div class="wrap"><div class="narrow">'
-            f'<div class="kicker"><i class="dot {lv}"></i><span class="label">Piste {LEVEL_NAME[lv]} · {mn} min{" · " + e(cat["name"]) if cat else ""}</span></div>'
-            f'<h2>{e(a["title"])}</h2><p class="chapo">{e(a.get("chapo", ""))}</p>'
-            f'<div class="by label">{e(a.get("author", "La rédaction"))} · {e(fmt_date_c(a["date"]))}</div>'
-            f'<div class="body-text">{paras}</div>{"".join(figs)}'
-            '<p><a class="more" href="../index.html">← Retour à la une</a></p></div></div></article>'
-        )
-        return self.layout(f'{a["title"]} · {self.meta["title"]}', body, "../", a.get("category", ""))
-
-    def page_fil(self):
-        days = {}
-        for it in self.visible:
-            days.setdefault(dt(it["ts"]).date(), []).append(it)
-        parts = ['<section class="band"><div class="wrap head"><span class="label">Tout ce qui circule</span><h2>Le fil</h2></div></section>']
-        for d in sorted(days, reverse=True):
-            its = days[d]
-            ts = its[0]["ts"]
-            rows = []
-            for it in its:
-                if it["kind"] == "text":
-                    rows.append(self.msg(it))
-                elif it["kind"] == "photo":
-                    rows.append(f'<div class="msg"><span class="av {av(it["author"])}">{e(it["author"][:1].upper())}</span><div><b>{e(it["author"])}</b><time>{e(fmt_short(it["ts"]))}</time>'
-                                f'<div class="inline">{self.photo_tile(it, "")}</div></div></div>')
-                else:
-                    rows.append(f'<div class="msg"><span class="av {av(it["author"])}">{e(it["author"][:1].upper())}</span><div>{self.video_card(it, "")}</div></div>')
-            parts.append(f'<section class="s band"><div class="wrap"><div class="sec-h"><h2>{e(fmt_day(ts))}</h2><span class="label">{len(its)}</span></div><div class="feed">{"".join(rows)}</div></div></section>')
-        if not days:
-            parts.append('<section class="s band"><div class="wrap"><p class="empty">Aucun message pour le moment.</p></div></section>')
-        return self.layout(f'Le fil · {self.meta["title"]}', "".join(parts), "", "fil")
+CSS_PDF = ("@page{size:A4;margin:16mm 15mm;@bottom-center{content:counter(page);font:9pt Nunito,sans-serif;color:#5a6b78}}"
+           "body{font:10.5pt/1.45 Nunito,sans-serif;color:#1f2a33;margin:0}"
+           "header{background:#d64545;color:#fff;padding:6mm 7mm;margin-bottom:6mm}h1,h2,h3{font-family:'Baloo 2',sans-serif;line-height:1.15}"
+           "header h1{font-size:30pt;margin:0}header p{margin:0;text-transform:uppercase;letter-spacing:.14em;font-size:8.5pt}"
+           ".titre{color:#1d3557;font-size:22pt;margin:0 0 2mm}.chapo{font-size:12pt}"
+           "h3{background:#1d3557;color:#fff;font-size:13pt;padding:2mm 4mm;margin:7mm 0 3mm;break-after:avoid}"
+           "blockquote{margin:0 0 4mm;border-left:2mm solid #f4b942;padding-left:4mm;break-inside:avoid}blockquote p{font:700 13pt 'Baloo 2';color:#1d3557;margin:0}"
+           "cite{font:700 13pt Caveat,cursive;color:#d64545;font-style:normal}"
+           ".photos figure{display:inline-block;vertical-align:top;width:47%;margin:0 1% 4mm;break-inside:avoid}.photos img{width:100%;max-height:105mm;object-fit:contain}"
+           "figcaption{font:700 11pt Caveat,cursive;color:#1d3557}")
 
 
 def main():
@@ -785,24 +714,27 @@ def main():
         return
     if out.exists():
         shutil.rmtree(out)
-    (out / "cat").mkdir(parents=True)
-    (out / "article").mkdir()
+    (out / "editions").mkdir(parents=True)
     shutil.copytree(here / "static", out / "assets")
+    jours = s.jours_editions()
+    pages = {"index.html": s.page_accueil(jours), "galerie.html": s.page_galerie(), "palmares.html": s.page_palmares()}
+    for j in jours:
+        pages[f"editions/{j}.html"] = s.page_edition(j, jours, "../")
+    pdf = s.supplement_pdf()
+    pages["kiosque.html"] = s.page_kiosque(jours, pdf)
+    if s.collector:
+        pages["collector.html"] = s.page_collector(pdf)
+    for nom, contenu in pages.items():
+        (out / nom).write_text(contenu, encoding="utf-8")
     media = Path(args.data) / "media"
-    if media.exists():
-        shutil.copytree(media, out / "media")
-    (out / "index.html").write_text(s.page_home(), encoding="utf-8")
-    (out / "fil.html").write_text(s.page_fil(), encoding="utf-8")
-    for c in s.cats_all:
-        (out / "cat" / f'{c["slug"]}.html').write_text(s.page_cat(c), encoding="utf-8")
-    for a in s.articles:
-        (out / "article" / f'{a["id"]}.html').write_text(s.page_article(a), encoding="utf-8")
+    if media.exists():  # après les pages : les vignettes et le supplément viennent d'être fabriqués
+        shutil.copytree(media, out / "media", ignore=shutil.ignore_patterns("supplement.html"))
     s.ecrit_jeu(out)
     s.ecrit_archives(out)
     s.ecrit_voeux(out)
     report = {
-        "items": len(s.items), "visibles": len(s.visible), "articles": len(s.articles),
-        "mis_de_cote": s.held_items, "retires": s.retired, "en_attente_de_revue": s.pending, "sans_categorie": s.unclassified,
+        "items": len(s.items), "visibles": len(s.visible), "photos": len(s.medias()), "editions": len(jours), "articles": len(s.unes),
+        "mis_de_cote": s.held_items, "retires": s.retired, "en_attente_de_revue": s.pending, "off_a_valider": len(s.off_attente),
     }
     (Path(args.data) / "build-report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
     print(json.dumps(report, ensure_ascii=False))

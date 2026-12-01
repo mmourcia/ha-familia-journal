@@ -1,12 +1,12 @@
 #!/bin/sh
-# Une édition : collecte -> passe « classer » -> passe « raconter » -> validation -> construction -> notification.
+# Une édition : collecte -> passes « classer », « raconter », « collector » -> validation -> construction -> notification.
 # Chaque étape peut échouer sans empêcher les suivantes : le site se reconstruit toujours.
 #
 # Claude ne voit que le NOUVEAU (prepare.py) et n'écrit qu'un patch (patch.json) que merge.py fusionne.
 #
 # Variables : DATA_DIR (défaut data/real), OUT_DIR (défaut out), SKIP_CLAUDE=1 pour ne pas appeler Claude,
 #             CLAUDE_MODEL_CLASSER (défaut haiku), CLAUDE_MODEL (rédaction, défaut sonnet),
-#             ARTICLE_MIN (éléments nouveaux minimum pour lancer la rédaction, défaut 4),
+#             COLLECTOR_LE (« AAAA-MM-JJ HH:MM », édition collector ; défaut dans prepare.py),
 #             NOTIFY_SERVICE, SITE_URL.
 set -u
 cd "$(dirname "$0")"
@@ -82,7 +82,8 @@ if [ "${SKIP_CLAUDE:-0}" != "1" ] && { [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ] || 
   passe classer "${CLAUDE_MODEL_CLASSER:-haiku}" 40 1
   # n = groupes (rubrique, jour) à écrire + éléments isolés pouvant recevoir une brève ; le seuil d'un article
   # (ARTICLE_SEUIL, défaut 3 éléments) est appliqué par prepare.py
-  passe raconter "${CLAUDE_MODEL:-sonnet}" 40 "${ARTICLE_MIN:-1}"
+  passe raconter "${CLAUDE_MODEL:-sonnet}" 40 1
+  passe collector "${CLAUDE_MODEL:-sonnet}" 60 1  # rien à faire avant COLLECTOR_LE (ou la demande du panneau)
 else
   echo "Claude non appelé (jeton absent ou SKIP_CLAUDE=1)"
   STATUS="sans rédaction"
@@ -92,7 +93,7 @@ fi
 for f in "$ABS"/* "$ABS"/.[!.]*; do
   [ -e "$f" ] || continue
   case "$(basename "$f")" in
-    items.json|items.bak|state.json|reactions.jsonl|overrides.json|admin.json|retouches.json|soumissions|categories.json|edition.json|famille.md|famille.md.bak|enrich.json|enrich.prev.json|build-report.json|media|prive|last-run*) ;;
+    items.json|items.bak|state.json|reactions.jsonl|off.jsonl|collector.demande|overrides.json|admin.json|retouches.json|soumissions|categories.json|edition.json|famille.md|famille.md.bak|enrich.json|enrich.prev.json|build-report.json|media|prive|last-run*) ;;
     *) rm -rf "$f" ;;
   esac
 done
@@ -121,7 +122,9 @@ try:
     r = json.load(open(f"{d}/build-report.json"))
 except Exception:
     r = {}
-msg = f"{r.get('visibles', 0)} éléments en ligne, {r.get('articles', 0)} articles"
+msg = f"{r.get('photos', 0)} photos en ligne, {r.get('editions', 0)} éditions"
+if r.get("off_a_valider"):
+    msg += f", {r['off_a_valider']} off à valider"
 if r.get("en_attente_de_revue"):
     msg += f", {len(r['en_attente_de_revue'])} en attente"
 if r.get("mis_de_cote"):

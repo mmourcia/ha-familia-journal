@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 
 TZ = ZoneInfo("Europe/Paris")
 opts = json.load(open("/data/options.json"))
-times = {t.strip() for t in str(opts.get("times", "13:00,21:00")).split(",") if t.strip()}
+times = {t.strip() for t in str(opts.get("times", "08:00,13:00,21:00")).split(",") if t.strip()}
 base = Path("/share/familia-journal")
 run_now = base / "RUN_NOW"
 log = base / "last-edition.log"
@@ -80,7 +80,8 @@ dernier_tick = 0
 while True:
     now = datetime.now(TZ)
     key = now.strftime("%Y-%m-%d %H:%M")
-    if now.strftime("%H:%M") in times and key not in done:
+    # le soir du collector (prepare.py), une édition de plus à l'heure dite
+    if (now.strftime("%H:%M") in times or key == os.environ.get("COLLECTOR_LE", "2026-12-26 22:00")) and key not in done:
         done.add(key)
         edition()
     if time.time() - dernier_tick > 60:  # jeu de piste : ouvre les étapes dont l'heure est venue

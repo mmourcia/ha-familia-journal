@@ -4,7 +4,7 @@ ENV DEBIAN_FRONTEND=noninteractive TZ=Europe/Paris LANG=C.UTF-8
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
-      python3 nginx ffmpeg openssl curl ca-certificates tzdata nodejs npm \
+      python3 nginx ffmpeg openssl curl ca-certificates tzdata nodejs npm weasyprint \
  && rm -rf /var/lib/apt/lists/* /etc/nginx/sites-enabled/default /etc/nginx/conf.d/default.conf
 
 # Tailscale : un appareil dédié au journal, dont Funnel n'expose QUE le site (jamais Home Assistant)
