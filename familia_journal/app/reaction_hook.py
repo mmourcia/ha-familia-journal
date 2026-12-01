@@ -2,14 +2,10 @@
 """Reçoit les événements « message.reaction » de WAHA et les range dans reactions.jsonl (une ligne par réaction).
 Usage : reaction_hook.py <fichier.jsonl> [port] [identifiant du groupe]
 Ne conserve que : message visé, emoji, auteur (moi ou autre), instant. Rien d'autre n'est écrit."""
-import hashlib
 import http.server
 import json
 import os
 import sys
-import time
-
-import rubriques
 
 try:
     import jeu
@@ -24,20 +20,6 @@ OUT = sys.argv[1]
 PORT = int(sys.argv[2]) if len(sys.argv) > 2 else 8099
 GROUP = sys.argv[3] if len(sys.argv) > 3 else ""
 JEU_GROUP = os.environ.get("JEU_GROUP_ID", "")  # groupe où se joue le jeu de piste (vide : jeu désactivé)
-
-
-def note_off(d):
-    """Un « #off » envoyé en message privé : on garde le texte et l'instant, jamais l'expéditeur."""
-    p = d.get("payload") or {}
-    de, body = str(p.get("from") or ""), str(p.get("body") or "").strip()
-    if d.get("event") != "message.any" or p.get("fromMe") or not de.endswith(("@c.us", "@lid", "@s.whatsapp.net")):
-        return
-    if not body.startswith("#") or rubriques.commande(body)[0] != "off":
-        return
-    line = {"id": hashlib.sha1(str(p.get("id")).encode()).hexdigest()[:12], "ts": p.get("timestamp") or int(time.time()),
-            "text": body[:2000]}
-    with open(os.path.join(os.path.dirname(OUT) or ".", "off.jsonl"), "a", encoding="utf-8") as f:
-        f.write(json.dumps(line, ensure_ascii=False) + "\n")
 
 
 class H(http.server.BaseHTTPRequestHandler):
@@ -65,7 +47,6 @@ class H(http.server.BaseHTTPRequestHandler):
                 jeu.sur_evenement(d)
             if mot_secret:
                 mot_secret.sur_evenement(d)
-            note_off(d)
             r = p.get("reaction") or {}
             if d.get("event") == "message.reaction" and r.get("messageId") and (not GROUP or p.get("from") == GROUP):
                 line = {"ts": p.get("timestamp") or int(d.get("timestamp", 0)) // 1000, "mid": r["messageId"],

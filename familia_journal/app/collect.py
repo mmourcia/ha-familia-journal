@@ -227,26 +227,6 @@ def ingere_soumissions(items):
     return n
 
 
-def ingere_off(items, connus):
-    """Les « #off » envoyés en message privé (off.jsonl, écrit par le récepteur) : jamais d'auteur."""
-    n = 0
-    try:
-        lignes = (DATA / "off.jsonl").read_text(encoding="utf-8").splitlines()
-    except FileNotFoundError:
-        return 0
-    for ligne in lignes:
-        try:
-            r = json.loads(ligne)
-            oid, texte = "o" + str(r["id"]), rubriques.commande(str(r["text"]))[1].strip()
-        except (ValueError, KeyError):
-            continue
-        if oid not in connus and texte:
-            items.append({"id": oid, "ts": int(r["ts"]), "author": "", "kind": "text", "text": texte[:2000], "cmd": "off", "prive": True})
-            connus.add(oid)
-            n += 1
-    return n
-
-
 def applique_commande(item, reponse_a, items):
     """Repère la commande d'un élément. Seule, elle vise le message auquel on répond, sinon le message précédent du même
     auteur (10 minutes). Renvoie False si l'élément ne doit pas être gardé."""
@@ -306,7 +286,6 @@ def main():
     items = json.loads(items_path.read_text(encoding="utf-8")) if items_path.exists() else []
     state = json.loads(state_path.read_text(encoding="utf-8")) if state_path.exists() else {}
     manuels = ingere_soumissions(items)
-    manuels += ingere_off(items, {i["id"] for i in items})
     known = {i["id"] for i in items} | set(state.get("skipped", []))
     cutoff = int(datetime.fromisoformat(SINCE).replace(tzinfo=TZ).timestamp()) if SINCE else 0
     cutoff = max(cutoff, state.get("last_ts", 0) - 6 * 3600)

@@ -289,7 +289,7 @@ class Site:
 
     def mode_emploi(self):
         lignes = [("#flash", "une actualité, publiée dans la journée"), ("#exploit", "une candidature au Hall of Fame (votez avec \U0001F3C6)"),
-                  ("#citation", "une phrase mémorable"), ("#off", "une indiscrétion sans nom : envoyez-la en message privé"),
+                  ("#citation", "une phrase mémorable"), ("#off", "une indiscrétion, publiée sans nom"),
                   ("#plainte", "le courrier des lecteurs"), ("#programme", "un rendez-vous pour la matinale")]
         li = "".join(f"<li><b>{a}</b> {b}</li>" for a, b in lignes)
         return ('<section class="rubrique emploi"><div class="kick"><span>Écrire à la rédaction</span></div>'

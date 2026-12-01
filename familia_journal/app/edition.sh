@@ -93,7 +93,7 @@ fi
 for f in "$ABS"/* "$ABS"/.[!.]*; do
   [ -e "$f" ] || continue
   case "$(basename "$f")" in
-    items.json|items.bak|state.json|reactions.jsonl|off.jsonl|collector.demande|overrides.json|admin.json|retouches.json|soumissions|categories.json|edition.json|famille.md|famille.md.bak|enrich.json|enrich.prev.json|build-report.json|media|prive|last-run*) ;;
+    items.json|items.bak|state.json|reactions.jsonl|collector.demande|overrides.json|admin.json|retouches.json|soumissions|categories.json|edition.json|famille.md|famille.md.bak|enrich.json|enrich.prev.json|build-report.json|media|prive|last-run*) ;;
     *) rm -rf "$f" ;;
   esac
 done

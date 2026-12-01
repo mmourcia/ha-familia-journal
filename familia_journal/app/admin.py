@@ -112,7 +112,7 @@ def contenu():
     tous = sorted(rd(DATA / "items.json", []), key=lambda x: x["ts"], reverse=True)
     for k, it in enumerate(tous):
         if it.get("cmd") == "off" and it["id"] not in off_ok and it["id"] not in hidden_i:
-            off.append({"id": it["id"], "when": it.get("when", ""), "text": it.get("text") or "", "prive": bool(it.get("prive"))})
+            off.append({"id": it["id"], "when": it.get("when", ""), "text": it.get("text") or ""})
         if k >= 120:
             continue
         une = (bool(it.get("une")) or it["id"] in une_on) and it["id"] not in une_off
@@ -251,7 +251,7 @@ def act(path, body):
         deplaces = []
         # Rien n'est supprimé : tout part dans archives/. Restent : rubriques, portraits de famille, réglages du panneau.
         for nom in ("items.json", "items.bak", "state.json", "reactions.jsonl", "enrich.json", "enrich.prev.json",
-                    "build-report.json", "overrides.json", "retouches.json", "edition.json", "off.jsonl", "collector.demande",
+                    "build-report.json", "overrides.json", "retouches.json", "edition.json", "collector.demande",
                     "media", "soumissions"):
             src = DATA / nom
             if src.exists():
