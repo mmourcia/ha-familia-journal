@@ -357,7 +357,8 @@ def main():
         mime = str(md.get("mimetype") or "")
         base = {"id": sid, "ts": ts, "author": author_of(m), "mid": mid_of(m)}
         stamp = datetime.fromtimestamp(ts, TZ).strftime("%Y%m%d-%H%M")
-        if m.get("hasMedia") and (mime.startswith("image/") or mime.startswith("video/")):
+        # image/webp : un autocollant, pas une photo
+        if m.get("hasMedia") and mime != "image/webp" and (mime.startswith("image/") or mime.startswith("video/")):
             full = api(f"chats/{chat}/messages/{urllib.parse.quote(str(m['id']), safe='@')}?downloadMedia=true")
             fmd = full.get("media") if isinstance(full.get("media"), dict) else {}
             if not fmd.get("url"):
