@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""Réaction automatique à un mot posté dans un groupe : une réponse numérotée, une seule fois par personne.
+"""Réaction automatique à des mots postés dans un groupe : une réponse par personne, tirée selon le mot trouvé.
 Tout est réglé dans DATA/prive/mot_secret.json (hors du dépôt), relu à chaque message : sans ce fichier, ou avec
-« actif » à false, rien ne se passe. Champs : actif, groupe (nom ou identifiant), mot, signature, textes
-({"1": …}), defaut ([…]), dernier, total (null : membres du groupe), compter_moi, noms ({numéro: prénom}), delai,
+« actif » à false, rien ne se passe. Champs : actif, groupe (nom ou identifiant), mots ({catégorie: {formes: […],
+textes: […]}}), hybride ([…], si plusieurs catégories dans le même message), paliers ({"rang": texte}, en deuxième
+ligne), dernier, ignores (compléments d'un message réduit au mot), max_mots (0 : message de toute longueur),
+signature (dernière ligne), total (null : membres du groupe), compter_moi, noms ({numéro: prénom}), delai,
 debut (« AAAA-MM-JJ » ou « AAAA-MM-JJ HH:MM », heure de Paris : rien avant ; absent : tout de suite).
-Les lecteurs déjà comptés sont gardés par groupe dans <dossier de données>/../mot_secret/ (effacer pour repartir)."""
+Les personnes déjà comptées sont gardées par groupe dans <dossier de données>/../mot_secret/ (effacer pour repartir)."""
 import json
 import os
 import random
@@ -27,7 +29,7 @@ AGE_MAX = 900  # un message plus vieux (historique rejoué à la reconnexion) es
 
 def config():
     c = jeu.rd(jeu.DATA / "prive" / "mot_secret.json", None)
-    return c if isinstance(c, dict) and c.get("mot") else None
+    return c if isinstance(c, dict) and c.get("mots") else None
 
 
 def ouvert(c, ts):
@@ -37,27 +39,48 @@ def ouvert(c, ts):
 
 
 def signe(c, body):
-    """Le texte est l'une de nos réponses (elles finissent par « — signature »)."""
-    return bool(c.get("signature")) and f"— {c['signature']}" in (body or "")
+    """Le texte est l'une de nos réponses (leur dernière ligne est la signature)."""
+    lignes = (body or "").strip().splitlines()
+    return bool(c.get("signature")) and len(lignes) > 1 and lignes[-1].strip() == c["signature"]
 
 
 def simple(s):
+    """Minuscules sans accents, tout le reste (tirets, apostrophes, ponctuation) remplacé par une espace."""
     s = unicodedata.normalize("NFKD", str(s or ""))
-    return "".join(c for c in s if not unicodedata.combining(c)).lower()
+    s = "".join(c for c in s if not unicodedata.combining(c)).lower()
+    return " ".join(re.sub(r"[^a-z0-9]+", " ", s).split())
 
 
-def contient(body, mot):
-    return re.search(r"(?<![a-z0-9])" + re.escape(simple(mot)) + r"s?(?![a-z0-9])", simple(body)) is not None
+def motif(forme):
+    """Mots entiers, au singulier ou au pluriel ; les mots d'une forme composée peuvent être collés."""
+    return r"(?<![a-z0-9])" + " ?".join(re.escape(m) + "s?" for m in simple(forme).split()) + r"(?![a-z0-9])"
+
+
+def formes(c, cle):
+    return c["mots"][cle].get("formes") or [cle]
+
+
+def trouves(c, body):
+    """Catégories citées dans le message."""
+    t = simple(body)
+    if c.get("max_mots") and len(t.split()) > int(c["max_mots"]):
+        return []
+    return [k for k in c["mots"] if any(re.search(motif(x), t) for x in formes(c, k))]
 
 
 def est_message(body):
-    """Pour la collecte du journal : ni nos réponses, ni les messages réduits au mot."""
+    """Pour la collecte du journal : ni nos réponses, ni les messages réduits aux mots attendus."""
     c = config()
     if not c:
         return False
     if signe(c, body):
         return True
-    return re.sub(r"[^a-z0-9]+", "", simple(body)) in (simple(c["mot"]), simple(c["mot"]) + "s")
+    if not trouves(c, body):
+        return False
+    t = simple(body)
+    for x in [x for k in c["mots"] for x in formes(c, k)] + list(c.get("ignores") or []):
+        t = re.sub(motif(x), " ", t)
+    return not t.strip()
 
 
 def identifiant(nom):
@@ -82,27 +105,42 @@ def membres(gid, compter_moi):
         return 0
 
 
-def texte(c, rang, total):
-    textes = c.get("textes") or {}
-    pct = round(100 * rang / total) if total else None
-    t = ""
-    if total and rang == total:
-        t = c.get("dernier") or ""
-    if not t:
-        t = textes.get(str(rang)) or ""
-        if "{pct}" in t and (pct is None or rang > total):
-            t = ""
-    if not t:
-        defaut = c.get("defaut") or ["Sujet n°{n} identifié."]
-        t = defaut[(rang - 1) % len(defaut)]
-    return t.replace("{n}", f"{rang:02d}").replace("{pct}", str(pct))
+def tirage(textes, servis):
+    """Un texte au hasard, sans redonner le même tant que les autres de la liste n'ont pas servi."""
+    restants = [i for i in range(len(textes)) if i not in servis]
+    if not restants:
+        servis.clear()
+        restants = list(range(len(textes)))
+    i = random.choice(restants)
+    servis.append(i)
+    return textes[i]
 
 
-def reponse(c, prenom, rang, total):
-    t = texte(c, rang, total)
+def nomme(t, prenom):
+    """Place le prénom ; sans prénom connu, retire sa place proprement."""
     if prenom:
-        t = f"Bravo {prenom}. {t}"
-    return t + (f"\n— {c['signature']}" if c.get("signature") else "")
+        return t.replace("{Prénom}", prenom)
+    t = re.sub(r"^\{Prénom\}\s*[,:]\s*", "", t)
+    t = re.sub(r"(\s*:)?\s*\{Prénom\}", "", t)
+    return t[:1].upper() + t[1:]
+
+
+def palier(c, rang, total):
+    """La deuxième ligne propre à certains rangs (chaîne vide pour les autres)."""
+    if total and rang == total and c.get("dernier"):
+        t = c["dernier"]
+    else:
+        t = (c.get("paliers") or {}).get(str(rang)) or ""
+    if "{pct}" in t and (not total or rang > total):
+        return ""
+    return t.replace("{n}", f"{rang:02d}").replace("{pct}", str(round(100 * rang / total) if total else 0))
+
+
+def reponse(c, cles, prenom, rang, total, servis):
+    cle = cles[0] if len(cles) == 1 else "hybride"
+    textes = c["hybride"] if cle == "hybride" else c["mots"][cle]["textes"]
+    lignes = [nomme(tirage(textes, servis.setdefault(cle, [])), prenom), palier(c, rang, total), c.get("signature")]
+    return "\n".join(x for x in lignes if x)
 
 
 def prenom_de(c, msg):
@@ -121,7 +159,8 @@ def traite(c, msg, envoyer):
         return None
     if signe(c, msg["body"]) or not ouvert(c, msg["ts"]):  # nos propres réponses, ou trop tôt
         return None
-    if not msg["ids"] or not contient(msg["body"], c["mot"]) or time.time() - msg["ts"] > AGE_MAX:
+    cles = trouves(c, msg["body"])
+    if not msg["ids"] or not cles or time.time() - msg["ts"] > AGE_MAX:
         return None
     with _VERROU:
         f = jeu.DATA.resolve().parent / "mot_secret" / (re.sub(r"[^0-9-]", "", gid) + ".json")
@@ -131,9 +170,10 @@ def traite(c, msg, envoyer):
         rang = len(st["lecteurs"]) + 1
         total = int(c.get("total") or 0) or membres(gid, c.get("compter_moi"))
         prenom = prenom_de(c, msg)
-        t = reponse(c, prenom, rang, total)
+        servis = st.setdefault("servis", {})
+        t = reponse(c, cles, prenom, rang, total, servis)
         envoyer(c, gid, t)  # en cas d'échec, la personne n'est pas comptée
-        st["lecteurs"].append({"ids": msg["ids"], "prenom": prenom, "ts": int(msg["ts"])})
+        st["lecteurs"].append({"ids": msg["ids"], "prenom": prenom, "mots": cles, "ts": int(msg["ts"])})
         jeu.wr(f, st)
         return t
 
@@ -156,7 +196,7 @@ def sur_evenement(d):
         c = config()
         if not c or not c.get("actif") or d.get("event") != "message.any":
             return
-        if not contient((d.get("payload") or {}).get("body") or "", c["mot"]):
+        if not trouves(c, (d.get("payload") or {}).get("body") or ""):
             return
 
         def travail():
