@@ -54,7 +54,7 @@
   function rend() {
     if (!S) return;
     testeur();
-    var mon = S.mon, tous = S.tous;
+    var tous = S.tous, mon = D.demo && !J ? null : S.mon;  // test « Tous » : tous les mots restent proposés
     slotsEl.innerHTML = ""; bacEl.innerHTML = "";
     for (var i = 0; i < S.n; i++) {
       var s = document.createElement("div"); s.dataset.i = i;

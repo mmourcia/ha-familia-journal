@@ -686,6 +686,15 @@ class Site:
                 (d / "phrase-demo.html").write_text(self.page_jeu_phrase(demo=True), encoding="utf-8")
 
 
+def ecrit_apercu(site, out):
+    """Aperçu privé du jeu (facultatif) : une erreur ici ne doit pas empêcher le site de se construire."""
+    try:
+        import apercu
+        apercu.ecrit(site, out)
+    except Exception as exc:
+        print("aperçu du jeu impossible :", repr(exc), file=sys.stderr)
+
+
 CSS_PDF = ("@page{size:A4;margin:16mm 15mm;@bottom-center{content:counter(page);font:9pt Nunito,sans-serif;color:#5a6b78}}"
            "body{font:10.5pt/1.45 Nunito,sans-serif;color:#1f2a33;margin:0}"
            "header{background:#d64545;color:#fff;padding:6mm 7mm;margin-bottom:6mm}h1,h2,h3{font-family:'Baloo 2',sans-serif;line-height:1.15}"
@@ -711,6 +720,7 @@ def main():
         s.ecrit_jeu(out)
         s.ecrit_archives(out)
         s.ecrit_voeux(out)
+        ecrit_apercu(s, out)
         return
     if out.exists():
         shutil.rmtree(out)
@@ -732,6 +742,7 @@ def main():
     s.ecrit_jeu(out)
     s.ecrit_archives(out)
     s.ecrit_voeux(out)
+    ecrit_apercu(s, out)
     report = {
         "items": len(s.items), "visibles": len(s.visible), "photos": len(s.medias()), "editions": len(jours), "articles": len(s.unes),
         "mis_de_cote": s.held_items, "retires": s.retired, "en_attente_de_revue": s.pending, "off_a_valider": len(s.off_attente),

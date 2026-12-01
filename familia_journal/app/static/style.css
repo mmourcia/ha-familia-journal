@@ -50,9 +50,9 @@ h1, h2, h3 { font-family: var(--f-display); font-weight: 800; line-height: 1.12;
 .grande { display: block; } .grande img { display: block; width: 100%; height: auto; border-radius: 14px; }
 .legende { margin: 4px 0 8px; font: 700 20px/1.15 var(--f-main); color: var(--navy); }
 .chapo { font-weight: 700; margin-top: 8px; }
-details summary { list-style: none; cursor: pointer; text-align: center; background: var(--navy); color: #fff; border-radius: 14px; padding: 10px; font: 800 17px var(--f-display); }
-details summary::-webkit-details-marker { display: none; }
-details[open] summary { margin-bottom: 12px; }
+.une details summary { list-style: none; cursor: pointer; text-align: center; background: var(--navy); color: #fff; border-radius: 14px; padding: 10px; font: 800 17px var(--f-display); }
+.une details summary::-webkit-details-marker { display: none; }
+.une details[open] summary { margin-bottom: 12px; }
 .bouton { display: block; margin-top: 10px; padding: 12px; border-radius: 14px; background: var(--navy); color: #fff; text-align: center; text-decoration: none; font: 800 17px var(--f-display); }
 .bouton.or { background: var(--sun); color: var(--navy); }
 
@@ -240,3 +240,25 @@ section.s { padding-block: 16px; }
 .ph-test-b button.actif { background: var(--piste-b); color: #fff; border-color: var(--piste-b); }
 .ph-test-b button.raz { margin-left: auto; }
 .jeu-card p.label { font: 800 12px/1.5 var(--f-body); letter-spacing: .08em; }
+
+/* aperçu privé du jeu */
+.apercu { margin: 8px 12px 0; padding: 6px 10px; border: 2px dashed var(--prune); border-radius: 10px; font-size: 13px; font-weight: 800; color: var(--prune); text-align: center; }
+.ap-joueur { padding: 10px 0; border-bottom: 1px solid var(--ice); }
+.ap-joueur b { font: 800 18px var(--f-display); color: var(--navy); }
+.ap-joueur div { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.ap-joueur a { min-height: 40px; display: grid; place-items: center; padding: 4px 12px; border-radius: 12px; background: var(--ice); font-weight: 800; font-size: 14px; text-decoration: none; }
+
+/* jeu sur téléphone : rien ne déborde */
+.jeu-card.fait summary { flex-wrap: wrap; }
+.jeu-card.fait summary .jeu-tete { min-width: 0; }
+.jeu-tete h3 { font-size: 24px; min-width: 0; overflow-wrap: anywhere; }
+.jeu-tete > div { min-width: 0; }
+@media (max-width: 440px) {
+  .jeu-card, .jeu-card.ouvert { padding: 14px 12px; }
+  .jeu-card table { font-size: 13px; }
+  .jeu-card th, .jeu-card td { padding: 5px 5px; }
+  .jeu-card th { font-size: 11px; letter-spacing: 0; }
+}
+.jeu-rep .label { display: block; }
+.jeu-card.fait summary { min-height: 48px; }
+.jeu-card.fait .jeu-tete { flex: 1; }
