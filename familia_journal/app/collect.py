@@ -288,6 +288,11 @@ def main():
     manuels = ingere_soumissions(items)
     known = {i["id"] for i in items} | set(state.get("skipped", []))
     cutoff = int(datetime.fromisoformat(SINCE).replace(tzinfo=TZ).timestamp()) if SINCE else 0
+    try:  # date posée par une remise à zéro programmée (planifie.py)
+        depuis = (DATA / "depuis").read_text(encoding="utf-8").strip()
+        cutoff = max(cutoff, int(datetime.fromisoformat(depuis).replace(tzinfo=TZ).timestamp()))
+    except (OSError, ValueError):
+        pass
     cutoff = max(cutoff, state.get("last_ts", 0) - 6 * 3600)
 
     # 1. liste des messages (sans télécharger les médias)

@@ -72,6 +72,15 @@ subprocess.Popen(["python3", "/app/admin.py"], env={**os.environ, "BASE_DIR": st
 subprocess.Popen(["python3", "/app/reaction_hook.py", str(base / "real" / "reactions.jsonl"), "8099",
                   os.environ.get("GROUP_ID", "")])
 
+def actions():
+    """Actions à date fixe (prive/actions.json) : remise à zéro, armement du jeu."""
+    try:
+        subprocess.run(["python3", "/app/planifie.py"], timeout=400)
+    except Exception as exc:
+        print("actions programmées : échec", repr(exc), flush=True)
+
+
+actions()
 if opts.get("run_on_start", True):
     edition()
 
@@ -81,6 +90,7 @@ while True:
     now = datetime.now(TZ)
     key = now.strftime("%Y-%m-%d %H:%M")
     # le soir du collector (prepare.py), une édition de plus à l'heure dite
+    actions()
     if (now.strftime("%H:%M") in times or key == os.environ.get("COLLECTOR_LE", "2026-12-26 22:00")) and key not in done:
         done.add(key)
         edition()
